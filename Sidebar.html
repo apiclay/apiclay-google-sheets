@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ApiClay for Google Sheets</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 13px;
+      color: #1f2937;
+      background: #f9fafb;
+      margin: 0;
+      padding: 12px;
+      line-height: 1.45;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+    }
+    .header h1 { font-size: 16px; margin: 0; color: #111827; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .badge-ok { background: #d1fae5; color: #065f46; }
+    .badge-warn { background: #fef3c7; color: #92400e; }
+    .tabs {
+      display: flex;
+      gap: 3px;
+      margin-bottom: 12px;
+      border-bottom: 1px solid #e5e7eb;
+    }
+    .tab-btn {
+      flex: 1;
+      background: none;
+      border: none;
+      border-bottom: 2px solid transparent;
+      padding: 7px 2px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #6b7280;
+      cursor: pointer;
+    }
+    .tab-btn.active { color: #1d4ed8; border-bottom-color: #1d4ed8; }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .card {
+      background: #ffffff;
+      border: 1px solid #e5e7eb;
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    .card h2 { font-size: 13px; margin: 0 0 8px 0; color: #111827; }
+    label { display: block; font-size: 12px; font-weight: 600; margin: 8px 0 4px 0; color: #374151; }
+    input[type="text"], input[type="password"], input[type="number"], select, textarea {
+      width: 100%;
+      padding: 7px 8px;
+      border: 1px solid #d1d5db;
+      border-radius: 6px;
+      font-size: 12px;
+      font-family: inherit;
+    }
+    textarea { min-height: 60px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .btn-row { display: flex; gap: 6px; margin-top: 10px; }
+    button.primary {
+      flex: 1;
+      background: #1d4ed8;
+      color: #ffffff;
+      border: none;
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.primary:disabled { opacity: 0.6; cursor: not-allowed; }
+    button.secondary {
+      background: #f3f4f6;
+      color: #1f2937;
+      border: 1px solid #d1d5db;
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .status-box {
+      margin-top: 8px;
+      padding: 8px;
+      border-radius: 6px;
+      font-size: 12px;
+      display: none;
+      word-break: break-word;
+    }
+    .status-box.ok { display: block; background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
+    .status-box.err { display: block; background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
+    .hint { font-size: 11px; color: #6b7280; margin-top: 4px; }
+    code {
+      background: #f3f4f6;
+      padding: 1px 4px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    ul.steps { padding-left: 16px; margin: 6px 0; }
+    ul.steps li { margin-bottom: 6px; font-size: 12px; }
+    .app-item {
+      border: 1px solid #e5e7eb;
+      border-radius: 6px;
+      padding: 8px;
+      margin-top: 8px;
+      background: #f9fafb;
+    }
+    .app-title { font-weight: 600; font-size: 12px; color: #111827; }
+    a { color: #1d4ed8; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>ApiClay</h1>
+    <span id="key-badge" class="badge badge-warn">Checking...</span>
+  </div>
+
+  <div class="tabs" role="tablist">
+    <button type="button" class="tab-btn active" data-tab="settings">Setup</button>
+    <button type="button" class="tab-btn" data-tab="enrich">Websets</button>
+    <button type="button" class="tab-btn" data-tab="monitors">Monitors</button>
+    <button type="button" class="tab-btn" data-tab="apps">Apps</button>
+    <button type="button" class="tab-btn" data-tab="publish">Publish</button>
+  </div>
+
+  <section id="tab-settings" class="panel active">
+    <div class="card">
+      <h2>Buyer API Key</h2>
+      <p class="hint">Stored privately in your Google user properties (never shared with collaborators). Create a key at <a href="https://apiclay.com/dashboard/keys" target="_blank" rel="noopener noreferrer">apiclay.com/dashboard/keys</a>.</p>
+      <div id="masked-key-display" class="hint"></div>
+      <div id="balance-display" class="hint"></div>
+      <div id="pricing-display" class="hint"></div>
+      <label for="api-key-input">ApiClay API Key</label>
+      <input id="api-key-input" type="password" placeholder="apiclay_YOUR_API_KEY" autocomplete="off">
+      <div class="btn-row">
+        <button id="save-key-btn" type="button" class="primary">Save Key</button>
+        <button id="clear-key-btn" type="button" class="secondary">Clear</button>
+      </div>
+      <div id="key-status" class="status-box" role="status"></div>
+    </div>
+
+    <div class="card">
+      <h2>URL Extraction Proxy</h2>
+      <p class="hint">Required for <code>=APICLAY_EXTRACT(url, format)</code> and extract Websets.</p>
+      <label for="proxy-config-input">X-Proxy-Config JSON</label>
+      <textarea id="proxy-config-input" spellcheck="false"></textarea>
+      <div class="btn-row">
+        <button id="save-proxy-btn" type="button" class="primary">Save Proxy</button>
+        <button id="clear-cache-btn" type="button" class="secondary">Clear Cache</button>
+      </div>
+      <div id="proxy-status" class="status-box" role="status"></div>
+    </div>
+
+    <div class="card">
+      <h2>Formulas</h2>
+      <div class="hint"><code>=APICLAY("vendor/route", "{\"q\":\"coffee\"}", "data.name")</code></div>
+      <div class="hint" style="margin-top:6px;"><code>=APICLAY_EXTRACT(A2, "markdown")</code></div>
+      <div class="hint" style="margin-top:6px;"><code>=APICLAY_SEARCH("weather", 10)</code></div>
+      <div class="hint" style="margin-top:6px;"><code>=APICLAY_DESCRIBE("vendor")</code></div>
+      <div class="hint" style="margin-top:6px;"><code>=APICLAY_BALANCE()</code></div>
+      <div class="hint" style="margin-top:6px;"><code>=APICLAY_CLIENT_APPS()</code></div>
+    </div>
+  </section>
+
+  <section id="tab-enrich" class="panel">
+    <div class="card">
+      <h2>Native Websets Bulk Enrichment</h2>
+      <p class="hint">Submits your selected column to ApiClay's server-side <code>/v1/websets</code> engine (up to 10,000 rows with optional credit cap).</p>
+
+      <label for="enrich-mode">Mode</label>
+      <select id="enrich-mode">
+        <option value="route">Call ApiClay Route (kind: route)</option>
+        <option value="extract">Extract Webpages (kind: extract)</option>
+      </select>
+
+      <div id="route-fields">
+        <label for="enrich-route">Route (vendor/path)</label>
+        <input id="enrich-route" type="text" placeholder="vendor/search">
+
+        <label for="enrich-param">Input Parameter Name</label>
+        <input id="enrich-param" type="text" placeholder="q">
+
+        <label for="enrich-static-params">Extra Static Params JSON (optional)</label>
+        <input id="enrich-static-params" type="text" placeholder='{"limit":1}'>
+
+        <label for="enrich-field-path">Extract Field Path (optional)</label>
+        <input id="enrich-field-path" type="text" placeholder="results[0].title">
+      </div>
+
+      <div id="extract-fields" style="display:none;">
+        <label for="enrich-format">Output Format</label>
+        <select id="enrich-format">
+          <option value="markdown">markdown</option>
+          <option value="text">text</option>
+          <option value="json">json</option>
+          <option value="semantic_tree">semantic_tree</option>
+          <option value="links">links</option>
+          <option value="xhr_json">xhr_json</option>
+        </select>
+      </div>
+
+      <label for="enrich-offset">Output Column Offset</label>
+      <input id="enrich-offset" type="number" value="1" min="-20" max="50">
+
+      <label for="enrich-max-rows">Max Rows (up to 10,000)</label>
+      <input id="enrich-max-rows" type="number" value="100" min="1" max="10000">
+
+      <label for="enrich-cost-cap">Max Cost Cap in Credits (optional)</label>
+      <input id="enrich-cost-cap" type="number" step="0.01" min="0" placeholder="e.g. 1.00">
+
+      <div class="btn-row">
+        <button id="run-enrich-btn" type="button" class="primary">Run Webset Enrichment</button>
+      </div>
+      <div id="webset-controls" class="btn-row" style="display:none;">
+        <button id="pause-webset-btn" type="button" class="secondary">Pause</button>
+        <button id="resume-webset-btn" type="button" class="secondary">Resume</button>
+        <button id="cancel-webset-btn" type="button" class="secondary">Cancel</button>
+        <button id="export-webset-btn" type="button" class="secondary">Export CSV</button>
+      </div>
+      <div id="enrich-status" class="status-box" role="status"></div>
+    </div>
+  </section>
+
+  <section id="tab-monitors" class="panel">
+    <div class="card">
+      <h2>Scheduled Monitors (/v1/monitors)</h2>
+      <p class="hint">List or trigger your ApiClay Scheduled Monitors directly from Sheets.</p>
+      <div class="btn-row">
+        <button id="refresh-monitors-btn" type="button" class="primary">Load Monitors</button>
+      </div>
+      <div id="monitors-status" class="status-box" role="status"></div>
+      <div id="monitors-list"></div>
+    </div>
+  </section>
+
+  <section id="tab-apps" class="panel">
+    <div class="card">
+      <h2>Client Apps (Free MCP)</h2>
+      <p class="hint">List or pause/resume public <code>app_...</code> Client Apps for websites and mobile apps.</p>
+      <div class="btn-row">
+        <button id="refresh-apps-btn" type="button" class="primary">Load Client Apps</button>
+      </div>
+      <div id="apps-status" class="status-box" role="status"></div>
+      <div id="apps-list"></div>
+    </div>
+  </section>
+
+  <section id="tab-publish" class="panel">
+    <div class="card">
+      <h2>Publish This Sheet as an ApiClay API</h2>
+      <p class="hint">Turn this live Google Sheet into a metered REST + MCP endpoint via Excel / CSV import in Publisher Studio.</p>
+      <div id="publish-meta" class="hint">Loading sheet details...</div>
+      <ul id="publish-steps" class="steps"></ul>
+      <div class="btn-row">
+        <a id="publish-link" href="https://apiclay.com/dashboard/company/add" target="_blank" rel="noopener noreferrer" style="width:100%;text-decoration:none;">
+          <button type="button" class="primary" style="width:100%;">Open ApiClay Publisher Studio</button>
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <script>
+    (function () {
+      "use strict";
+      var activeWebsetId = "";
+
+      function setStatus(id, ok, message) {
+        var el = document.getElementById(id);
+        el.className = "status-box " + (ok ? "ok" : "err");
+        el.textContent = String(message || "");
+      }
+
+      function clearChildren(node) {
+        while (node.firstChild) {
+          node.removeChild(node.firstChild);
+        }
+      }
+
+      function loadAccountOverview() {
+        if (typeof google === "undefined" || !google.script || !google.script.run) return;
+        google.script.run
+          .withSuccessHandler(function (acct) {
+            var spent = acct && acct.totals && acct.totals.net_spent_30d !== undefined ? acct.totals.net_spent_30d : 0;
+            document.getElementById("balance-display").textContent =
+              "Balance: " + String(acct && acct.balance !== undefined ? acct.balance : 0) + " cr (30d net: " + String(spent) + " cr)";
+          })
+          .withFailureHandler(function () {
+            document.getElementById("balance-display").textContent = "";
+          })
+          .getApiClayAccountStatus("UTC", false);
+
+        google.script.run
+          .withSuccessHandler(function (pricing) {
+            if (pricing && pricing.available) {
+              document.getElementById("pricing-display").textContent =
+                "Browser render fee: " + String(pricing.browser_render_fee || 0) + " cr | Proxy options: " + String(Array.isArray(pricing.options) ? pricing.options.length : 0);
+            }
+          })
+          .withFailureHandler(function () {
+            document.getElementById("pricing-display").textContent = "";
+          })
+          .getApiClayPricingCatalog();
+      }
+
+      function updateKeyUi(status) {
+        var badge = document.getElementById("key-badge");
+        var masked = document.getElementById("masked-key-display");
+        if (status && status.configured) {
+          badge.className = "badge badge-ok";
+          badge.textContent = "Key Connected";
+          masked.textContent = "Active key: " + status.maskedKey;
+          loadAccountOverview();
+        } else {
+          badge.className = "badge badge-warn";
+          badge.textContent = "Key Required";
+          masked.textContent = "No API key saved yet.";
+          document.getElementById("balance-display").textContent = "";
+          document.getElementById("pricing-display").textContent = "";
+        }
+        if (status && typeof status.proxyConfig === "string") {
+          document.getElementById("proxy-config-input").value = status.proxyConfig;
+        }
+      }
+
+      function renderMonitors(data) {
+        var listEl = document.getElementById("monitors-list");
+        clearChildren(listEl);
+        var items = (data && Array.isArray(data.monitors)) ? data.monitors : [];
+        if (items.length === 0) {
+          setStatus("monitors-status", true, "No monitors found on this account.");
+          return;
+        }
+        setStatus("monitors-status", true, "Loaded " + items.length + " monitor(s).");
+        for (var i = 0; i < items.length; i++) {
+          var mon = items[i] || {};
+          var monId = String(mon.monitor_id || mon.id || "");
+          var card = document.createElement("div");
+          card.className = "app-item";
+
+          var title = document.createElement("div");
+          title.className = "app-title";
+          title.textContent = String(mon.name || monId);
+
+          var meta = document.createElement("div");
+          meta.className = "hint";
+          meta.textContent = monId + " | " + (mon.active ? "Active" : "Paused");
+
+          var runBtn = document.createElement("button");
+          runBtn.type = "button";
+          runBtn.className = "secondary";
+          runBtn.style.marginTop = "6px";
+          runBtn.textContent = "Run Now";
+          runBtn.addEventListener("click", (function (id) {
+            return function () {
+              setStatus("monitors-status", true, "Running monitor " + id + "...");
+              google.script.run
+                .withSuccessHandler(function () {
+                  setStatus("monitors-status", true, "Triggered monitor " + id + ".");
+                })
+                .withFailureHandler(function (err) {
+                  setStatus("monitors-status", false, err && err.message ? err.message : String(err));
+                })
+                .runApiClayMonitor(id);
+            };
+          })(monId));
+
+          card.appendChild(title);
+          card.appendChild(meta);
+          card.appendChild(runBtn);
+          listEl.appendChild(card);
+        }
+      }
+
+      function loadMonitors() {
+        if (typeof google === "undefined" || !google.script || !google.script.run) return;
+        setStatus("monitors-status", true, "Loading monitors...");
+        google.script.run
+          .withSuccessHandler(renderMonitors)
+          .withFailureHandler(function (err) {
+            setStatus("monitors-status", false, err && err.message ? err.message : String(err));
+          })
+          .listApiClayMonitors(null);
+      }
+
+      function renderClientApps(data) {
+        var listEl = document.getElementById("apps-list");
+        clearChildren(listEl);
+        var apps = (data && Array.isArray(data.apps)) ? data.apps : [];
+        if (apps.length === 0) {
+          setStatus("apps-status", true, "No Client Apps found on this account.");
+          return;
+        }
+        setStatus("apps-status", true, "Loaded " + apps.length + " Client App(s) (0 credits).");
+        for (var i = 0; i < apps.length; i++) {
+          var app = apps[i] || {};
+          var card = document.createElement("div");
+          card.className = "app-item";
+
+          var title = document.createElement("div");
+          title.className = "app-title";
+          title.textContent = String(app.name || app.app_id || "") + " (" + String(app.platform || "web") + ")";
+
+          var meta = document.createElement("div");
+          meta.className = "hint";
+          meta.textContent = String(app.app_id || "") + " | " + (app.paused ? "Paused" : "Active");
+
+          var toggleBtn = document.createElement("button");
+          toggleBtn.type = "button";
+          toggleBtn.className = "secondary";
+          toggleBtn.style.marginTop = "6px";
+          toggleBtn.textContent = app.paused ? "Resume App" : "Pause App";
+          toggleBtn.addEventListener("click", (function (targetId, nextPaused) {
+            return function () {
+              setStatus("apps-status", true, "Updating " + targetId + "...");
+              google.script.run
+                .withSuccessHandler(function () {
+                  setStatus("apps-status", true, (nextPaused ? "Paused " : "Resumed ") + targetId + ".");
+                  loadClientApps();
+                })
+                .withFailureHandler(function (err) {
+                  setStatus("apps-status", false, err && err.message ? err.message : String(err));
+                })
+                .updateApiClayClientApp({ app_id: targetId, paused: nextPaused });
+            };
+          })(String(app.app_id || ""), !app.paused));
+
+          card.appendChild(title);
+          card.appendChild(meta);
+          card.appendChild(toggleBtn);
+          listEl.appendChild(card);
+        }
+      }
+
+      function loadClientApps() {
+        if (typeof google === "undefined" || !google.script || !google.script.run) return;
+        setStatus("apps-status", true, "Loading Client Apps...");
+        google.script.run
+          .withSuccessHandler(renderClientApps)
+          .withFailureHandler(function (err) {
+            setStatus("apps-status", false, err && err.message ? err.message : String(err));
+          })
+          .listApiClayClientApps(null, null);
+      }
+
+      function renderPublishInfo(info) {
+        var meta = document.getElementById("publish-meta");
+        clearChildren(meta);
+        var line1 = document.createElement("div");
+        line1.textContent = "Spreadsheet: " + (info.spreadsheetName || "");
+        var line2 = document.createElement("div");
+        line2.textContent = "Tab: " + (info.sheetName || "") + " (" + String(info.rowCount || 0) + " data rows)";
+        var line3 = document.createElement("div");
+        line3.textContent = "Columns: " + ((info.headers && info.headers.length) ? info.headers.join(", ") : "none detected in row 1");
+        meta.appendChild(line1);
+        meta.appendChild(line2);
+        meta.appendChild(line3);
+
+        var stepsEl = document.getElementById("publish-steps");
+        clearChildren(stepsEl);
+        var steps = Array.isArray(info.steps) ? info.steps : [];
+        for (var i = 0; i < steps.length; i++) {
+          var li = document.createElement("li");
+          li.textContent = String(steps[i]);
+          stepsEl.appendChild(li);
+        }
+      }
+
+      var tabButtons = document.querySelectorAll(".tab-btn");
+      for (var t = 0; t < tabButtons.length; t++) {
+        tabButtons[t].addEventListener("click", function (ev) {
+          var target = ev.currentTarget.getAttribute("data-tab");
+          for (var j = 0; j < tabButtons.length; j++) {
+            tabButtons[j].classList.toggle("active", tabButtons[j].getAttribute("data-tab") === target);
+          }
+          var panels = document.querySelectorAll(".panel");
+          for (var p = 0; p < panels.length; p++) {
+            panels[p].classList.toggle("active", panels[p].id === "tab-" + target);
+          }
+          if (target === "publish" && typeof google !== "undefined" && google.script && google.script.run) {
+            google.script.run
+              .withSuccessHandler(renderPublishInfo)
+              .withFailureHandler(function (err) {
+                document.getElementById("publish-meta").textContent = "Could not inspect sheet: " + (err && err.message ? err.message : String(err));
+              })
+              .getPublishSheetInfo();
+          }
+        });
+      }
+
+      document.getElementById("refresh-apps-btn").addEventListener("click", loadClientApps);
+      document.getElementById("refresh-monitors-btn").addEventListener("click", loadMonitors);
+
+      document.getElementById("enrich-mode").addEventListener("change", function (ev) {
+        var isExtract = ev.target.value === "extract";
+        document.getElementById("route-fields").style.display = isExtract ? "none" : "block";
+        document.getElementById("extract-fields").style.display = isExtract ? "block" : "none";
+      });
+
+      document.getElementById("save-key-btn").addEventListener("click", function () {
+        var val = document.getElementById("api-key-input").value;
+        google.script.run
+          .withSuccessHandler(function (status) {
+            document.getElementById("api-key-input").value = "";
+            updateKeyUi(status);
+            setStatus("key-status", true, "API key saved securely in your user properties.");
+          })
+          .withFailureHandler(function (err) {
+            setStatus("key-status", false, err && err.message ? err.message : String(err));
+          })
+          .saveApiKey(val);
+      });
+
+      document.getElementById("clear-key-btn").addEventListener("click", function () {
+        google.script.run
+          .withSuccessHandler(function (status) {
+            updateKeyUi(status);
+            setStatus("key-status", true, "API key removed.");
+          })
+          .withFailureHandler(function (err) {
+            setStatus("key-status", false, err && err.message ? err.message : String(err));
+          })
+          .clearApiKey();
+      });
+
+      document.getElementById("save-proxy-btn").addEventListener("click", function () {
+        var val = document.getElementById("proxy-config-input").value;
+        google.script.run
+          .withSuccessHandler(function (res) {
+            document.getElementById("proxy-config-input").value = res.proxyConfig;
+            setStatus("proxy-status", true, "Proxy configuration saved.");
+          })
+          .withFailureHandler(function (err) {
+            setStatus("proxy-status", false, err && err.message ? err.message : String(err));
+          })
+          .saveProxyConfig(val);
+      });
+
+      document.getElementById("clear-cache-btn").addEventListener("click", function () {
+        google.script.run
+          .withSuccessHandler(function () {
+            setStatus("proxy-status", true, "Cached responses cleared.");
+          })
+          .withFailureHandler(function (err) {
+            setStatus("proxy-status", false, err && err.message ? err.message : String(err));
+          })
+          .clearApiClayCache();
+      });
+
+      function sendWebsetAction(act) {
+        if (!activeWebsetId) return;
+        setStatus("enrich-status", true, "Sending " + act + " to webset " + activeWebsetId + "...");
+        google.script.run
+          .withSuccessHandler(function () {
+            setStatus("enrich-status", true, "Webset " + activeWebsetId + ": " + act + " succeeded.");
+          })
+          .withFailureHandler(function (err) {
+            setStatus("enrich-status", false, err && err.message ? err.message : String(err));
+          })
+          .controlApiClayWebset(activeWebsetId, act, {});
+      }
+
+      document.getElementById("pause-webset-btn").addEventListener("click", function () { sendWebsetAction("pause"); });
+      document.getElementById("resume-webset-btn").addEventListener("click", function () { sendWebsetAction("resume"); });
+      document.getElementById("cancel-webset-btn").addEventListener("click", function () { sendWebsetAction("cancel"); });
+      document.getElementById("export-webset-btn").addEventListener("click", function () {
+        if (!activeWebsetId) return;
+        google.script.run
+          .withSuccessHandler(function (res) {
+            setStatus("enrich-status", true, res && res.url ? ("CSV download URL: " + res.url) : "Export is still building; retry shortly.");
+          })
+          .withFailureHandler(function (err) {
+            setStatus("enrich-status", false, err && err.message ? err.message : String(err));
+          })
+          .exportApiClayWebsetCsv(activeWebsetId);
+      });
+
+      document.getElementById("run-enrich-btn").addEventListener("click", function () {
+        var btn = document.getElementById("run-enrich-btn");
+        btn.disabled = true;
+        setStatus("enrich-status", true, "Submitting native Webset job...");
+
+        var capRaw = document.getElementById("enrich-cost-cap").value;
+        var payload = {
+          mode: document.getElementById("enrich-mode").value,
+          route: document.getElementById("enrich-route").value,
+          paramName: document.getElementById("enrich-param").value,
+          staticParamsJson: document.getElementById("enrich-static-params").value,
+          fieldPath: document.getElementById("enrich-field-path").value,
+          format: document.getElementById("enrich-format").value,
+          outputColumnOffset: parseInt(document.getElementById("enrich-offset").value, 10) || 1,
+          maxRows: parseInt(document.getElementById("enrich-max-rows").value, 10) || 100,
+          maxCostCredits: capRaw ? Number(capRaw) : ""
+        };
+
+        google.script.run
+          .withSuccessHandler(function (summary) {
+            btn.disabled = false;
+            if (summary && summary.websetId) {
+              activeWebsetId = summary.websetId;
+              document.getElementById("webset-controls").style.display = "flex";
+            }
+            var msg = "Webset " + (summary.websetId || "") + " (" + summary.status + ") - processed " + summary.processed +
+              ", succeeded " + summary.succeeded + ", skipped " + summary.skipped + ", failed " + summary.failed + ".";
+            if (summary.errors && summary.errors.length > 0) {
+              msg += " First error: " + summary.errors[0];
+            }
+            setStatus("enrich-status", summary.failed === 0, msg);
+            loadAccountOverview();
+          })
+          .withFailureHandler(function (err) {
+            btn.disabled = false;
+            setStatus("enrich-status", false, err && err.message ? err.message : String(err));
+          })
+          .enrichSelectedRange(payload);
+      });
+
+      if (typeof google !== "undefined" && google.script && google.script.run) {
+        google.script.run
+          .withSuccessHandler(updateKeyUi)
+          .withFailureHandler(function () {
+            updateKeyUi({ configured: false, maskedKey: "" });
+          })
+          .getApiKeyStatus();
+      }
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,32 @@
+{
+  "timeZone": "Etc/UTC",
+  "dependencies": {},
+  "exceptionLogging": "STACKDRIVER",
+  "runtimeVersion": "V8",
+  "oauthScopes": [
+    "https://www.googleapis.com/auth/script.external_request",
+    "https://www.googleapis.com/auth/spreadsheets.currentonly",
+    "https://www.googleapis.com/auth/script.container.ui"
+  ],
+  "urlFetchWhitelist": [
+    "https://api.apiclay.com/"
+  ],
+  "addOns": {
+    "common": {
+      "name": "ApiClay for Google Sheets",
+      "logoUrl": "https://apiclay.com/static/assets/images/logo.png",
+      "layoutProperties": {
+        "primaryColor": "#1d4ed8",
+        "secondaryColor": "#0f172a"
+      },
+      "openLinkUrlPrefixes": [
+        "https://apiclay.com/"
+      ],
+      "homepageTrigger": {
+        "runFunction": "buildHomepage",
+        "enabled": true
+      }
+    },
+    "sheets": {}
+  }
+}
