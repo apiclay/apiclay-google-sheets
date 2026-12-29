@@ -47,6 +47,8 @@ var APICLAY_FORBIDDEN_KEYS = {
 };
 
 var APICLAY_HTTP_METHOD_RE = /^[A-Za-z-]+$/;
+var APICLAY_TEXT_CONTENT_TYPE_RE = /^(?:text\/|application\/(?:json|xml|javascript|ecmascript|x-ndjson|xhtml\+xml|csv|x-www-form-urlencoded)|image\/svg\+xml)/i;
+var APICLAY_STRUCTURED_SUFFIX_RE = /^application\/[a-z0-9.+-]+\+(?:json|xml)$/i;
 
 function onInstall(e) {
   onOpen(e);
@@ -182,6 +184,65 @@ function validateExtractUrl(rawUrl) {
   return trimmed;
 }
 
+function validateOwnProxyHost(rawHost) {
+  var host = String(rawHost === undefined || rawHost === null ? "" : rawHost).trim();
+  if (!host) {
+    throw new Error("Proxy host and port is required (for example, proxy.example.com:8080).");
+  }
+  if (/[\s\x00-\x1f\x7f]/.test(host)) {
+    throw new Error("Proxy host and port must not contain spaces or control characters.");
+  }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(host) || host.indexOf("@") !== -1 || host.indexOf("/") !== -1) {
+    throw new Error("Enter only host:port for Proxy host and port (omit http://, username, and password).");
+  }
+  var lastColon = host.lastIndexOf(":");
+  if (lastColon <= 0 || lastColon === host.length - 1) {
+    throw new Error("Proxy host and port must be in host:port format (for example, proxy.example.com:8080).");
+  }
+  var hostPart = host.slice(0, lastColon);
+  var portPart = host.slice(lastColon + 1);
+  if (!/^\d{1,5}$/.test(portPart)) {
+    throw new Error("Proxy port must be a number between 1 and 65535.");
+  }
+  var portNum = parseInt(portPart, 10);
+  if (isNaN(portNum) || portNum < 1 || portNum > 65535) {
+    throw new Error("Proxy port must be between 1 and 65535.");
+  }
+  if (hostPart.indexOf(":") !== -1 && !(hostPart.charAt(0) === "[" && hostPart.charAt(hostPart.length - 1) === "]")) {
+    throw new Error("Wrap IPv6 proxy hosts in brackets (for example, [::1]:8080).");
+  }
+  return host;
+}
+
+function getProxySummary(rawProxyJson) {
+  var parsed;
+  try {
+    parsed = JSON.parse(rawProxyJson || APICLAY_DEFAULT_PROXY_CONFIG);
+  } catch (e) {
+    parsed = JSON.parse(APICLAY_DEFAULT_PROXY_CONFIG);
+  }
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && parsed.hostname) {
+    return {
+      mode: "own",
+      poolType: "residential",
+      country: "US",
+      capBytes: 2000000,
+      hostname: String(parsed.hostname || ""),
+      username: String(parsed.username || ""),
+      passwordSet: Boolean(parsed.password)
+    };
+  }
+  return {
+    mode: "apiclay",
+    poolType: String((parsed && parsed.apiclay) || "residential"),
+    country: String((parsed && parsed.country) || "US"),
+    capBytes: parsed && parsed.cap_bytes !== undefined && parsed.cap_bytes !== null ? Number(parsed.cap_bytes) : 2000000,
+    hostname: "",
+    username: "",
+    passwordSet: false
+  };
+}
+
 function validateProxyConfigJson(rawProxyJson) {
   if (!rawProxyJson || typeof rawProxyJson !== "string" || !rawProxyJson.trim()) {
     return APICLAY_DEFAULT_PROXY_CONFIG;
@@ -194,6 +255,9 @@ function validateProxyConfigJson(rawProxyJson) {
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("Proxy config must be a JSON object.");
+  }
+  if (parsed.hostname !== undefined) {
+    parsed.hostname = validateOwnProxyHost(parsed.hostname);
   }
   var serialized = JSON.stringify(parsed);
   if (/[\r\n\x00]/.test(serialized)) {
@@ -230,7 +294,22 @@ function toWebsetProxyConfig(rawProxy) {
     }
     return outApi;
   }
+  if (parsed.hostname) {
+    var ownUser = String(parsed.username || "").trim();
+    var ownPass = String(parsed.password || "");
+    if (!ownUser || !ownPass) {
+      throw new Error("Own-proxy bulk Webset Extract requires both a non-empty proxy username and password.");
+    }
+  }
   return parsed;
+}
+
+function proxyCacheFingerprint(proxyJson) {
+  var s = getProxySummary(proxyJson);
+  if (s.mode === "own") {
+    return "own|" + String(s.hostname || "").toLowerCase() + "|" + String(s.username || "") + "|" + (s.passwordSet ? "1" : "0");
+  }
+  return "apiclay|" + String(s.poolType || "") + "|" + String(s.country || "") + "|" + String(s.capBytes || "");
 }
 
 function validateVendorName(rawVendor) {
@@ -299,11 +378,13 @@ function saveApiKey(apiKey) {
     throw new Error("Enter a valid ApiClay API key without whitespace.");
   }
   PropertiesService.getUserProperties().setProperty(APICLAY_PROP_API_KEY, trimmed);
+  clearApiClayCache();
   return getApiKeyStatus();
 }
 
 function clearApiKey() {
   PropertiesService.getUserProperties().deleteProperty(APICLAY_PROP_API_KEY);
+  clearApiClayCache();
   return { configured: false, maskedKey: "" };
 }
 
@@ -321,17 +402,76 @@ function getApiKeyStatus() {
   var props = PropertiesService.getUserProperties();
   var key = props.getProperty(APICLAY_PROP_API_KEY) || "";
   var proxy = props.getProperty(APICLAY_PROP_PROXY_CONFIG) || APICLAY_DEFAULT_PROXY_CONFIG;
+  var summary = getProxySummary(proxy);
   return {
     configured: Boolean(key),
     maskedKey: maskApiKey(key),
-    proxyConfig: proxy
+    proxyConfig: summary.mode === "own" ? "" : proxy,
+    proxySummary: summary
   };
 }
 
 function saveProxyConfig(proxyJson) {
   var normalized = validateProxyConfigJson(proxyJson);
   PropertiesService.getUserProperties().setProperty(APICLAY_PROP_PROXY_CONFIG, normalized);
-  return { proxyConfig: normalized };
+  clearApiClayCache();
+  var summary = getProxySummary(normalized);
+  return {
+    proxyConfig: summary.mode === "own" ? "" : normalized,
+    proxySummary: summary
+  };
+}
+
+function saveProxySettings(options) {
+  options = options || {};
+  var mode = String(options.mode || "apiclay").trim().toLowerCase();
+  var props = PropertiesService.getUserProperties();
+  var payload;
+  if (mode === "own") {
+    var host = validateOwnProxyHost(options.hostname);
+    var username = String(options.username === undefined || options.username === null ? "" : options.username).trim();
+    if (/[\r\n\x00-\x1f\x7f]/.test(username)) {
+      throw new Error("Proxy username must not contain control characters.");
+    }
+    var suppliedPassword = options.password === undefined || options.password === null ? "" : String(options.password);
+    if (/[\r\n\x00]/.test(suppliedPassword)) {
+      throw new Error("Proxy password contains invalid characters.");
+    }
+    var finalPassword = suppliedPassword;
+    if (!finalPassword && !options.clearPassword) {
+      var prevRaw = props.getProperty(APICLAY_PROP_PROXY_CONFIG);
+      if (prevRaw) {
+        try {
+          var prev = JSON.parse(prevRaw);
+          if (prev && typeof prev === "object" && prev.hostname && String(prev.hostname).trim().toLowerCase() === host.toLowerCase() && prev.password) {
+            finalPassword = String(prev.password);
+          }
+        } catch (e) {
+          // Ignore malformed prior config
+        }
+      }
+    }
+    payload = { hostname: host, username: username, password: finalPassword };
+  } else {
+    var poolType = validateHeaderValue(String(options.poolType || "residential").trim().toLowerCase(), "proxy pool");
+    var country = String(options.country === undefined || options.country === null ? "US" : options.country).trim().toUpperCase();
+    if (country && /[\s\r\n\x00-\x1f\x7f]/.test(country)) {
+      throw new Error("Proxy country must not contain spaces or control characters.");
+    }
+    payload = { apiclay: poolType };
+    if (country) payload.country = country;
+    if (options.capBytes !== undefined && options.capBytes !== null && String(options.capBytes).trim() !== "") {
+      var capNum = Number(options.capBytes);
+      if (!Number.isFinite(capNum) || capNum <= 0) {
+        throw new Error("Max proxy bytes must be a positive number.");
+      }
+      payload.cap_bytes = Math.floor(capNum);
+    }
+  }
+  var normalized = validateProxyConfigJson(JSON.stringify(payload));
+  props.setProperty(APICLAY_PROP_PROXY_CONFIG, normalized);
+  clearApiClayCache();
+  return { proxySummary: getProxySummary(normalized) };
 }
 
 function requireApiKey() {
@@ -522,18 +662,95 @@ function truncateCellText(text) {
   return text.slice(0, APICLAY_MAX_CELL_CHARS - 16) + "\n...[truncated]";
 }
 
-function formatApiClayHttpError(status, bodyText) {
+function isTextContentType(contentType) {
+  if (!contentType || typeof contentType !== "string") {
+    return true;
+  }
+  var base = contentType.split(";")[0].trim().toLowerCase();
+  if (!base) {
+    return true;
+  }
+  return APICLAY_TEXT_CONTENT_TYPE_RE.test(base) || APICLAY_STRUCTURED_SUFFIX_RE.test(base);
+}
+
+function getResponseContentType(response) {
+  if (!response || typeof response.getHeaders !== "function") {
+    return "";
+  }
+  var headers = response.getHeaders() || {};
+  var keys = Object.keys(headers);
+  for (var i = 0; i < keys.length; i++) {
+    if (keys[i].toLowerCase() === "content-type") {
+      return String(headers[keys[i]] || "");
+    }
+  }
+  return "";
+}
+
+function formatBinaryNotice(contentType, response) {
+  var base = String(contentType || "application/octet-stream").split(";")[0].trim().toLowerCase() || "application/octet-stream";
+  var size = 0;
+  if (response && typeof response.getContent === "function") {
+    try {
+      var bytes = response.getContent();
+      size = bytes && bytes.length ? bytes.length : 0;
+    } catch (e) {
+      size = 0;
+    }
+  }
+  return "[Binary response (" + base + (size > 0 ? ", " + size + " bytes" : "") + ") cannot be displayed in a spreadsheet cell]";
+}
+
+function formatIsoTimestamp(epochSeconds) {
+  if (epochSeconds === undefined || epochSeconds === null || epochSeconds === "") {
+    return "";
+  }
+  var n = Number(epochSeconds);
+  if (!Number.isFinite(n) || n <= 0) {
+    return "";
+  }
+  var ms = n < 1e12 ? n * 1000 : n;
+  if (!Number.isFinite(ms) || Math.abs(ms) > 8.64e15) {
+    return "";
+  }
+  var d = new Date(ms);
+  return isNaN(d.getTime()) ? "" : d.toISOString();
+}
+
+function formatApiClayHttpError(status, bodyText, isCalledApi) {
   var detail = "";
+  var ownCode = "";
   try {
     var parsed = JSON.parse(bodyText);
     if (parsed && typeof parsed === "object") {
       detail = parsed.message || parsed.error || parsed.code || "";
+      if (typeof parsed.code === "string" && parsed.code === parsed.error) {
+        ownCode = parsed.code;
+      }
     }
   } catch (e) {
     detail = (bodyText || "").slice(0, 200);
   }
-  if (status === 401 || status === 403) {
+  if (isCalledApi) {
+    if (ownCode === "AUTH_FAILED") {
+      return "ApiClay authentication failed (" + status + "): " + (detail || "check your API key in the ApiClay sidebar.");
+    }
+    if (ownCode === "INSUFFICIENT_BALANCE") {
+      return "ApiClay credits exhausted (402). Top up at https://apiclay.com/dashboard/credits (failed calls are never charged).";
+    }
+    if (ownCode === "RATE_LIMIT_REACHED") {
+      return "ApiClay rate limit reached (429): " + (detail || "retry shortly.");
+    }
+    if (status === 401 || status === 402 || status === 403 || status === 429) {
+      return "The called API returned HTTP " + status + (detail ? ": " + detail : "") + ". This error came from the upstream API, not your ApiClay account.";
+    }
+    return "The called API returned HTTP " + status + (detail ? ": " + detail : "");
+  }
+  if (status === 401 || (status === 403 && ownCode === "AUTH_FAILED")) {
     return "ApiClay authentication failed (" + status + "): " + (detail || "check your API key in the ApiClay sidebar.");
+  }
+  if (status === 403) {
+    return "ApiClay HTTP 403" + (detail ? ": " + detail : ": access denied");
   }
   if (status === 402) {
     return "ApiClay credits exhausted (402). Top up at https://apiclay.com/dashboard/credits (failed calls are never charged).";
@@ -658,13 +875,15 @@ function callApiClayMcpTool(toolName, argsObj, useCache) {
   return payloadObj;
 }
 
-function fetchApiClayRoute(route, paramsJson) {
+function fetchApiClayRoute(route, paramsJson, options) {
+  var opts = options && typeof options === "object" ? options : {};
+  var asyncMode = opts.asyncMode === true;
   var cleanRoute = normalizeApiClayRoute(route);
   var queryString = serializeQueryParams(paramsJson);
   var url = APICLAY_BASE_URL + "/v1/api/" + cleanRoute + (queryString ? "?" + queryString : "");
   var cacheKey = "route:" + url;
 
-  var cached = cacheGet(cacheKey);
+  var cached = asyncMode ? null : cacheGet(cacheKey);
   if (cached !== null) {
     try {
       return { data: JSON.parse(cached), fromCache: true };
@@ -674,30 +893,56 @@ function fetchApiClayRoute(route, paramsJson) {
   }
 
   var apiKey = requireApiKey();
+  var reqHeaders = {
+    Authorization: "Bearer " + apiKey,
+    Accept: "application/json, text/plain;q=0.9, */*;q=0.5"
+  };
+  if (asyncMode) {
+    reqHeaders["X-ApiClay-Async"] = "true";
+  }
   var response = UrlFetchApp.fetch(url, {
     method: "get",
-    headers: {
-      Authorization: "Bearer " + apiKey,
-      Accept: "application/json, text/plain;q=0.9, */*;q=0.5"
-    },
+    headers: reqHeaders,
     muteHttpExceptions: true
   });
 
   var status = response.getResponseCode();
-  var text = response.getContentText();
+  var contentType = getResponseContentType(response);
   if (status < 200 || status >= 300) {
-    throw new Error(formatApiClayHttpError(status, text));
+    throw new Error(formatApiClayHttpError(status, response.getContentText(), true));
   }
+  if (!isTextContentType(contentType)) {
+    return { data: formatBinaryNotice(contentType, response), fromCache: false, binary: true };
+  }
+  var text = response.getContentText();
 
   var parsed;
   try {
     parsed = JSON.parse(text);
-    cachePut(cacheKey, JSON.stringify(parsed));
+    if (!asyncMode) cachePut(cacheKey, JSON.stringify(parsed));
     return { data: parsed, fromCache: false };
   } catch (e) {
-    cachePut(cacheKey, text);
+    if (!asyncMode) cachePut(cacheKey, text);
     return { data: text, fromCache: false };
   }
+}
+
+function getApiClayAsyncRun(runId) {
+  var id = validateBridgeId(runId, "runId");
+  return fetchApiClayJson("GET", "/v1/api/apiclay/runs/" + id, null, false);
+}
+
+function cancelApiClayAsyncRun(runId) {
+  var id = validateBridgeId(runId, "runId");
+  return fetchApiClayJson("DELETE", "/v1/api/apiclay/runs/" + id, null, false);
+}
+
+function approveApiClayAsyncRun(runId, payload) {
+  var id = validateBridgeId(runId, "runId");
+  if (payload !== undefined && (typeof payload !== "object" || payload === null || Array.isArray(payload))) {
+    throw new Error("Approval payload must be an object.");
+  }
+  return fetchApiClayJson("POST", "/v1/api/apiclay/runs/" + id + "/approve", payload || {}, false);
 }
 
 /**
@@ -722,7 +967,7 @@ function fetchApiClayExtract(targetUrl, format, renderMode) {
 
   var proxyConfig = getEffectiveProxyConfig();
   var endpoint = APICLAY_BASE_URL + "/v1/api/apiclay/extract?url=" + encodeURIComponent(cleanUrl);
-  var cacheKey = "extract:" + cleanFormat + ":" + cleanRender + ":" + endpoint;
+  var cacheKey = "extract:" + cleanFormat + ":" + cleanRender + ":" + proxyCacheFingerprint(proxyConfig) + ":" + endpoint;
 
   var cached = cacheGet(cacheKey);
   if (cached !== null) {
@@ -742,10 +987,14 @@ function fetchApiClayExtract(targetUrl, format, renderMode) {
   });
 
   var status = response.getResponseCode();
-  var text = response.getContentText();
+  var contentType = getResponseContentType(response);
   if (status < 200 || status >= 300) {
-    throw new Error(formatApiClayHttpError(status, text));
+    throw new Error(formatApiClayHttpError(status, response.getContentText(), false));
   }
+  if (!isTextContentType(contentType)) {
+    return { content: formatBinaryNotice(contentType, response), fromCache: false, binary: true };
+  }
+  var text = response.getContentText();
 
   cachePut(cacheKey, text);
   return { content: text, fromCache: false };
@@ -851,10 +1100,35 @@ function APICLAY_DESCRIBE(vendor) {
 /**
  * Returns live account balance, 30-day spend totals, and per-vendor spend via GET /v1/account/status (free).
  */
-function getApiClayAccountStatus(tz, includeAnalytics) {
+function getApiClayAccountStatus(tz, includeAnalytics, days, startDate) {
   var params = {};
+  if (tz && typeof tz === "object" && !Array.isArray(tz)) {
+    var opts = tz;
+    tz = opts.tz;
+    includeAnalytics = opts.includeAnalytics !== undefined ? opts.includeAnalytics : opts.include_analytics;
+    days = opts.days;
+    startDate = opts.startDate !== undefined ? opts.startDate : opts.start_date;
+  }
   if (tz && String(tz).trim()) params.tz = String(tz).trim();
   if (includeAnalytics) params.include_analytics = "1";
+  if (days !== undefined && days !== null && days !== "") {
+    if (typeof days === "boolean" || !Number.isInteger(Number(days)) || Number(days) < 1 || Number(days) > 7) {
+      throw new Error("days must be an integer between 1 and 7.");
+    }
+    params.days = Number(days);
+  }
+  if (startDate !== undefined && startDate !== null && String(startDate).trim()) {
+    var rawDate = String(startDate).trim();
+    if (!/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:?\d{2})?)?$/.test(rawDate)) {
+      throw new Error("startDate must be in YYYY-MM-DD format.");
+    }
+    var cleanDate = rawDate.slice(0, 10);
+    var parsedDate = new Date(cleanDate + "T00:00:00Z");
+    if (isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== cleanDate) {
+      throw new Error("startDate must be a valid calendar date in YYYY-MM-DD format.");
+    }
+    params.start_date = cleanDate;
+  }
   var qs = serializeQueryParams(params);
   return fetchApiClayJson("GET", "/v1/account/status" + (qs ? "?" + qs : ""), null, false);
 }
@@ -1041,6 +1315,9 @@ function callApiClayViaMcp(options) {
     args.query = cleanQuery;
   }
   if (options.body !== undefined && options.body !== null) {
+    if (method === "GET" || method === "HEAD") {
+      throw new Error("Cannot send a request body with " + method + ". Use query parameters or choose POST/PUT/PATCH.");
+    }
     if (typeof options.body !== "object" || Array.isArray(options.body)) {
       throw new Error("body must be a JSON object.");
     }
@@ -1099,6 +1376,9 @@ function callAsApiClayClientApp(options) {
     args.query = cleanQuery;
   }
   if (options.body !== undefined && options.body !== null) {
+    if (method === "GET" || method === "HEAD") {
+      throw new Error("Cannot send a request body with " + method + ". Use query parameters or choose POST/PUT/PATCH.");
+    }
     if (typeof options.body !== "object" || Array.isArray(options.body)) {
       throw new Error("body must be a JSON object.");
     }
@@ -1107,7 +1387,7 @@ function callAsApiClayClientApp(options) {
   return callApiClayMcpTool("apiclay_client_app_call", args, false);
 }
 
-// ── Native /v1/websets bulk enrichment ───────────────────────────────────────
+// -- Native /v1/websets bulk enrichment -------------------------------------
 
 function createApiClayWebset(payload) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
@@ -1148,15 +1428,265 @@ function getApiClayWebsetRows(websetId, offset, limit) {
   return fetchApiClayJson("GET", "/v1/websets/" + id + "/rows?" + qs, null, false);
 }
 
-function exportApiClayWebsetCsv(websetId) {
+function exportApiClayWebset(websetId, format) {
   var id = validateBridgeId(websetId, "websetId");
-  return fetchApiClayJson("GET", "/v1/websets/" + id + "/export.csv", null, false);
+  var fmt = String(format || "csv").trim().toLowerCase();
+  if (fmt !== "csv" && fmt !== "jsonl") {
+    throw new Error("Export format must be 'csv' or 'jsonl'.");
+  }
+  return fetchApiClayJson("GET", "/v1/websets/" + id + "/export." + fmt, null, false);
+}
+
+function exportApiClayWebsetCsv(websetId) {
+  return exportApiClayWebset(websetId, "csv");
+}
+
+function exportApiClayWebsetJsonl(websetId) {
+  return exportApiClayWebset(websetId, "jsonl");
 }
 
 function controlApiClayWebset(websetId, action, bodyObj) {
   var id = validateBridgeId(websetId, "websetId");
   var act = validateSafeSegment(String(action || "").trim().toLowerCase(), "action");
-  return fetchApiClayJson("POST", "/v1/websets/" + id + "/" + act, bodyObj || {}, false);
+  var payload = {};
+  if (bodyObj && typeof bodyObj === "object" && !Array.isArray(bodyObj)) {
+    var keys = Object.keys(bodyObj);
+    for (var i = 0; i < keys.length; i++) {
+      payload[keys[i]] = bodyObj[keys[i]];
+    }
+  }
+  if (act === "resume" && payload.maxCostCredits !== undefined) {
+    var capRaw = payload.maxCostCredits;
+    delete payload.maxCostCredits;
+    if (capRaw !== null && String(capRaw).trim() !== "") {
+      if (typeof capRaw === "boolean" || !Number.isFinite(Number(capRaw)) || Number(capRaw) <= 0) {
+        throw new Error("maxCostCredits must be a positive number.");
+      }
+      payload.max_cost_credits = Number(capRaw);
+    }
+  }
+  return fetchApiClayJson("POST", "/v1/websets/" + id + "/" + act, payload, false);
+}
+
+function deleteApiClayWebset(websetId) {
+  var id = validateBridgeId(websetId, "websetId");
+  var res = fetchApiClayJson("DELETE", "/v1/websets/" + id, null, false);
+  var saved = loadLastWebsetContext();
+  if (saved && saved.websetId === id) {
+    try {
+      PropertiesService.getUserProperties().deleteProperty(APICLAY_PROP_LAST_WEBSET);
+    } catch (e) {
+      // Non-fatal
+    }
+  }
+  return res;
+}
+
+var APICLAY_PROP_LAST_WEBSET = "APICLAY_LAST_WEBSET_RUN";
+var APICLAY_WEBSET_MAX_ROW_PAGES = 200;
+
+function encodeRowIndexSpans(indices) {
+  if (!Array.isArray(indices) || indices.length === 0) return [];
+  var spans = [];
+  var start = indices[0];
+  var count = 1;
+  for (var i = 1; i < indices.length; i++) {
+    if (indices[i] === start + count) {
+      count++;
+    } else {
+      spans.push([start, count]);
+      start = indices[i];
+      count = 1;
+    }
+  }
+  spans.push([start, count]);
+  return spans;
+}
+
+function decodeRowIndexSpans(spansOrIndices) {
+  if (!Array.isArray(spansOrIndices) || spansOrIndices.length === 0) return [];
+  if (typeof spansOrIndices[0] === "number") return spansOrIndices.slice();
+  var out = [];
+  for (var i = 0; i < spansOrIndices.length; i++) {
+    var span = spansOrIndices[i];
+    if (!Array.isArray(span) || span.length < 2) continue;
+    var start = Number(span[0]);
+    var count = Number(span[1]);
+    if (!Number.isInteger(start) || !Number.isInteger(count) || start < 0 || count < 1) continue;
+    for (var j = 0; j < count; j++) {
+      out.push(start + j);
+    }
+  }
+  return out;
+}
+
+function saveLastWebsetContext(ctx) {
+  try {
+    PropertiesService.getUserProperties().setProperty(APICLAY_PROP_LAST_WEBSET, JSON.stringify(ctx));
+  } catch (e) {
+    // Non-fatal if properties quota is tight
+  }
+}
+
+function loadLastWebsetContext() {
+  try {
+    var raw = PropertiesService.getUserProperties().getProperty(APICLAY_PROP_LAST_WEBSET);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function writeWebsetRowsToSheet(sheet, targetCtx, detail, status, initialSkipped, maxPages) {
+  var numRows = targetCtx.numRows;
+  var startRow = targetCtx.startRow;
+  var targetCol = targetCtx.targetCol;
+  var sheetRowIndices = decodeRowIndexSpans(targetCtx.sheetRowSpans || targetCtx.sheetRowIndices);
+  var mode = targetCtx.mode === "extract" ? "extract" : "route";
+  var fieldPath = targetCtx.fieldPath || "";
+  var websetId = targetCtx.websetId;
+  var pageLimit = parseInt(maxPages, 10);
+  if (isNaN(pageLimit) || pageLimit < 1) pageLimit = APICLAY_WEBSET_MAX_ROW_PAGES;
+
+  var targetRange = sheet.getRange(startRow, targetCol, numRows, 1);
+  var existingVals = targetRange.getValues();
+  var outputValues = [];
+  for (var init = 0; init < numRows; init++) {
+    var existingCell = existingVals && existingVals[init] && existingVals[init].length > 0 ? existingVals[init][0] : "";
+    outputValues.push([existingCell]);
+  }
+
+  var counts = detail && detail.counts && typeof detail.counts === "object" ? detail.counts : null;
+  var baseSkipped = Number(initialSkipped) || 0;
+  var countOk = counts ? Number(counts.ok !== undefined ? counts.ok : (counts.succeeded || 0)) : 0;
+  var countFailed = counts ? Number(counts.failed || 0) : 0;
+  var countSkipped = counts ? Number(counts.skipped || 0) : 0;
+  var countDone = counts
+    ? Number(counts.done !== undefined ? counts.done : (countOk + countFailed + countSkipped))
+    : 0;
+
+  var isTerminal =
+    status === "done" ||
+    status === "completed" ||
+    status === "paused" ||
+    status === "cancelled" ||
+    status === "failed";
+  var shouldFetchRows = isTerminal && sheetRowIndices.length > 0;
+
+  var summary = {
+    websetId: websetId,
+    status: status,
+    processed: shouldFetchRows ? 0 : countDone,
+    succeeded: shouldFetchRows ? 0 : countOk,
+    skipped: shouldFetchRows ? baseSkipped : (baseSkipped + countSkipped),
+    failed: shouldFetchRows ? 0 : countFailed,
+    wroteRows: 0,
+    spentCredits: detail && detail.spent_credits !== undefined ? detail.spent_credits : 0,
+    errors: []
+  };
+
+  if (shouldFetchRows) {
+    var totalExpected = sheetRowIndices.length;
+    var nextOffset = 0;
+    var seenOffsets = Object.create(null);
+    var seenIndices = Object.create(null);
+    var seenCount = 0;
+    var pageCount = 0;
+    var anyWritten = false;
+
+    while (pageCount < pageLimit && (totalExpected === 0 || seenCount < totalExpected)) {
+      if (seenOffsets[String(nextOffset)]) break;
+      seenOffsets[String(nextOffset)] = true;
+      pageCount++;
+
+      var limitArg = totalExpected > 0 ? Math.min(APICLAY_WEBSET_ROWS_PAGE, Math.max(1, totalExpected - seenCount)) : APICLAY_WEBSET_ROWS_PAGE;
+      var page = getApiClayWebsetRows(websetId, nextOffset, limitArg);
+      var rowsList = Array.isArray(page.rows) ? page.rows : [];
+      if (rowsList.length === 0) break;
+      for (var p = 0; p < rowsList.length; p++) {
+        var rowItem = rowsList[p] || {};
+        var seedIdx = typeof rowItem.index === "number" ? rowItem.index : nextOffset + p;
+        if (seenIndices[String(seedIdx)]) continue;
+        var sheetRowOffset = sheetRowIndices[seedIdx];
+        if (sheetRowOffset === undefined || sheetRowOffset < 0 || sheetRowOffset >= numRows) continue;
+        seenIndices[String(seedIdx)] = true;
+        seenCount++;
+        if (rowItem.status === "skipped") {
+          summary.skipped++;
+          continue;
+        }
+        if (rowItem.status === "pending" || rowItem.status === "queued" || rowItem.status === "running") {
+          continue;
+        }
+        summary.processed++;
+        if (rowItem.error || rowItem.status === "failed") {
+          summary.failed++;
+          var rowErr = String(rowItem.error || "Row failed");
+          if (summary.errors.length < 10) {
+            summary.errors.push("Row " + (startRow + sheetRowOffset) + ": " + rowErr);
+          }
+          outputValues[sheetRowOffset] = ["ERROR: " + rowErr];
+          summary.wroteRows++;
+          anyWritten = true;
+        } else {
+          var extracted = mode === "route" ? extractFieldPath(rowItem.result, fieldPath) : rowItem.result;
+          var formatted = formatForSheetCell(extracted);
+          if (Array.isArray(formatted)) {
+            formatted = truncateCellText(JSON.stringify(extracted));
+          }
+          summary.succeeded++;
+          outputValues[sheetRowOffset] = [formatted];
+          summary.wroteRows++;
+          anyWritten = true;
+        }
+      }
+      if (page.next_offset !== undefined && page.next_offset !== null) {
+        var cand = Number(page.next_offset);
+        if (!Number.isInteger(cand) || cand <= nextOffset || seenOffsets[String(cand)]) {
+          break;
+        }
+        nextOffset = cand;
+      } else {
+        if (rowsList.length < APICLAY_WEBSET_ROWS_PAGE) break;
+        nextOffset += rowsList.length;
+      }
+    }
+    if (anyWritten) {
+      targetRange.setValues(outputValues);
+    }
+  }
+
+  return summary;
+}
+
+function checkAndWriteApiClayWebset(websetId) {
+  var id = validateBridgeId(websetId, "websetId");
+  var polled = getApiClayWebsetStatus(id);
+  var detail = polled.webset || polled;
+  var status = String(detail.status || "running");
+  var saved = loadLastWebsetContext();
+  if (saved && saved.websetId === id && saved.spreadsheetId && saved.sheetName) {
+    var ss = typeof SpreadsheetApp.getActiveSpreadsheet === "function" ? SpreadsheetApp.getActiveSpreadsheet() : null;
+    var activeSpreadsheetId = ss && typeof ss.getId === "function" ? String(ss.getId() || "") : "";
+    if (activeSpreadsheetId && activeSpreadsheetId === String(saved.spreadsheetId)) {
+      var targetSheet = typeof ss.getSheetByName === "function" ? ss.getSheetByName(saved.sheetName) : null;
+      if (targetSheet) {
+        return writeWebsetRowsToSheet(targetSheet, saved, detail, status, saved.initialSkipped || 0);
+      }
+    }
+  }
+  var counts = detail.counts || {};
+  return {
+    websetId: id,
+    status: status,
+    processed: Number(counts.done || 0),
+    succeeded: Number(counts.ok !== undefined ? counts.ok : (counts.succeeded || 0)),
+    skipped: Number(counts.skipped || 0),
+    failed: Number(counts.failed || 0),
+    wroteRows: 0,
+    spentCredits: detail.spent_credits !== undefined ? detail.spent_credits : 0,
+    errors: []
+  };
 }
 
 /**
@@ -1242,11 +1772,12 @@ function enrichSelectedRange(options) {
   if (seedRows.length === 0) {
     return {
       websetId: "",
-      status: "completed",
+      status: "done",
       processed: 0,
       succeeded: 0,
       skipped: skipped,
       failed: 0,
+      wroteRows: 0,
       errors: []
     };
   }
@@ -1299,7 +1830,7 @@ function enrichSelectedRange(options) {
   var detail = created.webset || created;
   var status = String(detail.status || "queued");
   for (var attempt = 0; attempt < pollLimit; attempt++) {
-    if (status === "completed" || status === "failed" || status === "cancelled" || status === "paused") {
+    if (status === "done" || status === "completed" || status === "failed" || status === "cancelled" || status === "paused") {
       break;
     }
     if (pollDelay > 0 && typeof Utilities !== "undefined" && Utilities && typeof Utilities.sleep === "function") {
@@ -1310,66 +1841,23 @@ function enrichSelectedRange(options) {
     status = String(detail.status || status);
   }
 
-  var outputValues = [];
-  for (var init = 0; init < numRows; init++) {
-    outputValues.push([""]);
-  }
-
-  var summary = {
+  var ssForCtx = typeof SpreadsheetApp.getActiveSpreadsheet === "function" ? SpreadsheetApp.getActiveSpreadsheet() : null;
+  var spreadsheetIdForCtx = ssForCtx && typeof ssForCtx.getId === "function" ? String(ssForCtx.getId() || "") : "";
+  var targetCtx = {
     websetId: websetId,
-    status: status,
-    processed: 0,
-    succeeded: 0,
-    skipped: skipped,
-    failed: 0,
-    spentCredits: detail.spent_credits !== undefined ? detail.spent_credits : 0,
-    errors: []
+    spreadsheetId: spreadsheetIdForCtx,
+    sheetName: typeof sheet.getName === "function" ? sheet.getName() : "",
+    startRow: startRow,
+    targetCol: targetCol,
+    numRows: numRows,
+    sheetRowSpans: encodeRowIndexSpans(sheetRowIndices),
+    mode: mode,
+    fieldPath: options.fieldPath || "",
+    initialSkipped: skipped
   };
+  saveLastWebsetContext(targetCtx);
 
-  if (status === "completed" || status === "paused" || status === "cancelled" || status === "failed") {
-    var nextOffset = 0;
-    var fetchedRows = 0;
-    while (fetchedRows < seedRows.length) {
-      var page = getApiClayWebsetRows(websetId, nextOffset, Math.min(APICLAY_WEBSET_ROWS_PAGE, seedRows.length - fetchedRows));
-      var rowsList = Array.isArray(page.rows) ? page.rows : [];
-      if (rowsList.length === 0) break;
-      for (var p = 0; p < rowsList.length; p++) {
-        var rowItem = rowsList[p] || {};
-        var seedIdx = typeof rowItem.index === "number" ? rowItem.index : fetchedRows;
-        var sheetRowOffset = sheetRowIndices[seedIdx];
-        if (sheetRowOffset === undefined) continue;
-        summary.processed++;
-        if (rowItem.error || rowItem.status === "failed") {
-          summary.failed++;
-          var rowErr = String(rowItem.error || "Row failed");
-          if (summary.errors.length < 10) {
-            summary.errors.push("Row " + (startRow + sheetRowOffset) + ": " + rowErr);
-          }
-          outputValues[sheetRowOffset] = ["ERROR: " + rowErr];
-        } else {
-          var extracted = mode === "route" ? extractFieldPath(rowItem.result, options.fieldPath) : rowItem.result;
-          var formatted = formatForSheetCell(extracted);
-          if (Array.isArray(formatted)) {
-            formatted = truncateCellText(JSON.stringify(extracted));
-          }
-          summary.succeeded++;
-          outputValues[sheetRowOffset] = [formatted];
-        }
-        fetchedRows++;
-      }
-      if (page.next_offset !== undefined && page.next_offset !== null && page.next_offset > nextOffset) {
-        nextOffset = page.next_offset;
-      } else {
-        nextOffset += rowsList.length;
-      }
-      if (rowsList.length < APICLAY_WEBSET_ROWS_PAGE && (page.next_offset === undefined || page.next_offset === null)) {
-        break;
-      }
-    }
-    sheet.getRange(startRow, targetCol, numRows, 1).setValues(outputValues);
-  }
-
-  return summary;
+  return writeWebsetRowsToSheet(sheet, targetCtx, detail, status, skipped, options.maxPages);
 }
 
 // -- Monitors (/v1/monitors) ------------------------------------------------
@@ -1394,6 +1882,29 @@ function updateApiClayMonitor(monitorId, payload) {
     throw new Error("Monitor payload must be an object.");
   }
   return fetchApiClayJson("PUT", "/v1/monitors/" + id, payload, false);
+}
+
+function setApiClayMonitorActive(monitorId, active) {
+  var id = validateBridgeId(monitorId, "monitorId");
+  var current = listApiClayMonitors(id);
+  var mon = (current && current.monitor) || current || {};
+  var payload = {};
+  var keys = Object.keys(mon);
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (k === "monitor_id" || k === "state" || k === "created_at" || k === "updated_at") {
+      continue;
+    }
+    if (k === "webhook" && mon.webhook && typeof mon.webhook === "object") {
+      var wh = {};
+      if (mon.webhook.url) wh.url = mon.webhook.url;
+      payload.webhook = wh;
+    } else {
+      payload[k] = mon[k];
+    }
+  }
+  payload.active = Boolean(active);
+  return updateApiClayMonitor(id, payload);
 }
 
 function deleteApiClayMonitor(monitorId) {
@@ -1452,6 +1963,8 @@ if (typeof module !== "undefined" && module.exports) {
     showSidebar: showSidebar,
     normalizeApiClayRoute: normalizeApiClayRoute,
     validateExtractUrl: validateExtractUrl,
+    validateOwnProxyHost: validateOwnProxyHost,
+    getProxySummary: getProxySummary,
     validateProxyConfigJson: validateProxyConfigJson,
     toWebsetProxyConfig: toWebsetProxyConfig,
     validateVendorName: validateVendorName,
@@ -1465,13 +1978,21 @@ if (typeof module !== "undefined" && module.exports) {
     maskApiKey: maskApiKey,
     getApiKeyStatus: getApiKeyStatus,
     saveProxyConfig: saveProxyConfig,
+    saveProxySettings: saveProxySettings,
     requireApiKey: requireApiKey,
     clearApiClayCache: clearApiClayCache,
     buildCacheKey: buildCacheKey,
     serializeQueryParams: serializeQueryParams,
     extractFieldPath: extractFieldPath,
     formatForSheetCell: formatForSheetCell,
+    isTextContentType: isTextContentType,
+    formatIsoTimestamp: formatIsoTimestamp,
+    formatApiClayHttpError: formatApiClayHttpError,
     fetchApiClayJson: fetchApiClayJson,
+    fetchApiClayRoute: fetchApiClayRoute,
+    getApiClayAsyncRun: getApiClayAsyncRun,
+    cancelApiClayAsyncRun: cancelApiClayAsyncRun,
+    approveApiClayAsyncRun: approveApiClayAsyncRun,
     callApiClayMcpTool: callApiClayMcpTool,
     APICLAY: APICLAY,
     APICLAY_EXTRACT: APICLAY_EXTRACT,
@@ -1493,12 +2014,19 @@ if (typeof module !== "undefined" && module.exports) {
     listApiClayWebsets: listApiClayWebsets,
     getApiClayWebsetStatus: getApiClayWebsetStatus,
     getApiClayWebsetRows: getApiClayWebsetRows,
+    exportApiClayWebset: exportApiClayWebset,
     exportApiClayWebsetCsv: exportApiClayWebsetCsv,
+    exportApiClayWebsetJsonl: exportApiClayWebsetJsonl,
     controlApiClayWebset: controlApiClayWebset,
+    deleteApiClayWebset: deleteApiClayWebset,
+    encodeRowIndexSpans: encodeRowIndexSpans,
+    decodeRowIndexSpans: decodeRowIndexSpans,
+    checkAndWriteApiClayWebset: checkAndWriteApiClayWebset,
     enrichSelectedRange: enrichSelectedRange,
     listApiClayMonitors: listApiClayMonitors,
     createApiClayMonitor: createApiClayMonitor,
     updateApiClayMonitor: updateApiClayMonitor,
+    setApiClayMonitorActive: setApiClayMonitorActive,
     deleteApiClayMonitor: deleteApiClayMonitor,
     runApiClayMonitor: runApiClayMonitor,
     getApiClayMonitorDeliveries: getApiClayMonitorDeliveries,

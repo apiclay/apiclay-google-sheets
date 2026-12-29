@@ -154,10 +154,37 @@
     </div>
 
     <div class="card">
-      <h2>URL Extraction Proxy</h2>
-      <p class="hint">Required for <code>=APICLAY_EXTRACT(url, format)</code> and extract Websets.</p>
-      <label for="proxy-config-input">X-Proxy-Config JSON</label>
-      <textarea id="proxy-config-input" spellcheck="false"></textarea>
+      <h2>Webpage Extraction Proxy</h2>
+      <p class="hint">Used by <code>=APICLAY_EXTRACT(url, format)</code> and webpage extraction jobs.</p>
+      <label for="proxy-mode-select">Proxy source</label>
+      <select id="proxy-mode-select">
+        <option value="apiclay">ApiClay managed proxy (recommended)</option>
+        <option value="own">Use my own proxy</option>
+      </select>
+      <div id="proxy-apiclay-fields">
+        <label for="proxy-pool-input">Proxy pool</label>
+        <select id="proxy-pool-input">
+          <option value="residential">Residential</option>
+          <option value="datacenter">Datacenter</option>
+          <option value="mobile">Mobile</option>
+        </select>
+        <label for="proxy-country-input">Country code (optional)</label>
+        <input id="proxy-country-input" type="text" value="US" placeholder="US">
+        <label for="proxy-cap-input">Max bytes per request</label>
+        <input id="proxy-cap-input" type="number" value="2000000" min="100000" step="100000">
+      </div>
+      <div id="proxy-own-fields" style="display:none;">
+        <label for="proxy-host-input">Proxy host and port</label>
+        <input id="proxy-host-input" type="text" placeholder="proxy.example.com:8080" autocomplete="off">
+        <label for="proxy-user-input">Proxy username (required for own-proxy bulk Webset Extract)</label>
+        <input id="proxy-user-input" type="text" placeholder="username" autocomplete="off">
+        <label for="proxy-pass-input">Proxy password (required for own-proxy bulk Webset Extract)</label>
+        <input id="proxy-pass-input" type="password" placeholder="Leave blank to keep saved password" autocomplete="off">
+        <label style="display:flex;align-items:center;gap:6px;margin-top:6px;font-weight:400;">
+          <input id="proxy-clear-pass-input" type="checkbox" style="width:auto;margin:0;"> Clear saved password
+        </label>
+        <div id="proxy-pass-hint" class="hint">Stored privately in your Google user properties and never shown back.</div>
+      </div>
       <div class="btn-row">
         <button id="save-proxy-btn" type="button" class="primary">Save Proxy</button>
         <button id="clear-cache-btn" type="button" class="secondary">Clear Cache</button>
@@ -167,6 +194,7 @@
 
     <div class="card">
       <h2>Formulas</h2>
+      <p class="hint">Google Sheets custom functions time out after 30 seconds. Use Bulk Enrichment for slow calls or multi-row jobs.</p>
       <div class="hint"><code>=APICLAY("vendor/route", "{\"q\":\"coffee\"}", "data.name")</code></div>
       <div class="hint" style="margin-top:6px;"><code>=APICLAY_EXTRACT(A2, "markdown")</code></div>
       <div class="hint" style="margin-top:6px;"><code>=APICLAY_SEARCH("weather", 10)</code></div>
@@ -178,13 +206,13 @@
 
   <section id="tab-enrich" class="panel">
     <div class="card">
-      <h2>Native Websets Bulk Enrichment</h2>
-      <p class="hint">Submits your selected column to ApiClay's server-side <code>/v1/websets</code> engine (up to 10,000 rows with optional credit cap).</p>
+      <h2>Bulk Enrichment (Websets)</h2>
+      <p class="hint">Runs your selected column as a background ApiClay Webset job (up to 10,000 rows, optional credit cap). Uses credits.</p>
 
-      <label for="enrich-mode">Mode</label>
+      <label for="enrich-mode">Action</label>
       <select id="enrich-mode">
-        <option value="route">Call ApiClay Route (kind: route)</option>
-        <option value="extract">Extract Webpages (kind: extract)</option>
+        <option value="route">Call an API route</option>
+        <option value="extract">Extract webpages</option>
       </select>
 
       <div id="route-fields">
@@ -225,11 +253,16 @@
       <div class="btn-row">
         <button id="run-enrich-btn" type="button" class="primary">Run Webset Enrichment</button>
       </div>
-      <div id="webset-controls" class="btn-row" style="display:none;">
+      <label for="webset-id-input">Webset ID (for status check, writeback, export, or cleanup)</label>
+      <input id="webset-id-input" type="text" placeholder="Populated after running a Webset or paste an ID">
+      <div id="webset-controls" class="btn-row" style="display:none;flex-wrap:wrap;">
+        <button id="check-webset-btn" type="button" class="secondary">Check Status / Write Completed Rows</button>
         <button id="pause-webset-btn" type="button" class="secondary">Pause</button>
         <button id="resume-webset-btn" type="button" class="secondary">Resume</button>
         <button id="cancel-webset-btn" type="button" class="secondary">Cancel</button>
         <button id="export-webset-btn" type="button" class="secondary">Export CSV</button>
+        <button id="export-webset-jsonl-btn" type="button" class="secondary">Export JSONL</button>
+        <button id="delete-webset-btn" type="button" class="secondary">Delete Webset</button>
       </div>
       <div id="enrich-status" class="status-box" role="status"></div>
     </div>
@@ -237,8 +270,8 @@
 
   <section id="tab-monitors" class="panel">
     <div class="card">
-      <h2>Scheduled Monitors (/v1/monitors)</h2>
-      <p class="hint">List or trigger your ApiClay Scheduled Monitors directly from Sheets.</p>
+      <h2>Scheduled Monitors</h2>
+      <p class="hint">List, pause/resume, or run your ApiClay Scheduled Monitors directly from Sheets. Running a monitor uses credits.</p>
       <div class="btn-row">
         <button id="refresh-monitors-btn" type="button" class="primary">Load Monitors</button>
       </div>
@@ -249,8 +282,8 @@
 
   <section id="tab-apps" class="panel">
     <div class="card">
-      <h2>Client Apps (Free MCP)</h2>
-      <p class="hint">List or pause/resume public <code>app_...</code> Client Apps for websites and mobile apps.</p>
+      <h2>Client Apps</h2>
+      <p class="hint">List or pause/resume public <code>app_...</code> Client Apps for websites and mobile apps. Free.</p>
       <div class="btn-row">
         <button id="refresh-apps-btn" type="button" class="primary">Load Client Apps</button>
       </div>
@@ -277,6 +310,18 @@
     (function () {
       "use strict";
       var activeWebsetId = "";
+
+      function setActiveWebsetId(id) {
+        activeWebsetId = String(id || "").trim();
+        var idInput = document.getElementById("webset-id-input");
+        if (idInput && idInput.value.trim() !== activeWebsetId) {
+          idInput.value = activeWebsetId;
+        }
+        var controls = document.getElementById("webset-controls");
+        if (controls) {
+          controls.style.display = activeWebsetId ? "flex" : "none";
+        }
+      }
 
       function setStatus(id, ok, message) {
         var el = document.getElementById(id);
@@ -316,6 +361,52 @@
           .getApiClayPricingCatalog();
       }
 
+      function toggleProxyModeFields(mode) {
+        var isOwn = mode === "own";
+        document.getElementById("proxy-apiclay-fields").style.display = isOwn ? "none" : "block";
+        document.getElementById("proxy-own-fields").style.display = isOwn ? "block" : "none";
+      }
+
+      function applyProxySummary(summary) {
+        if (!summary) return;
+        var mode = summary.mode === "own" ? "own" : "apiclay";
+        document.getElementById("proxy-mode-select").value = mode;
+        toggleProxyModeFields(mode);
+        if (mode === "own") {
+          document.getElementById("proxy-host-input").value = summary.hostname || "";
+          document.getElementById("proxy-user-input").value = summary.username || "";
+          document.getElementById("proxy-pass-input").value = "";
+          var clearPassEl = document.getElementById("proxy-clear-pass-input");
+          if (clearPassEl) clearPassEl.checked = false;
+          document.getElementById("proxy-pass-hint").textContent = summary.passwordSet
+            ? "A proxy password is saved privately. Leave blank to keep it for the same host."
+            : "Stored privately in your Google user properties and never shown back.";
+        } else {
+          var poolEl = document.getElementById("proxy-pool-input");
+          var poolVal = summary.poolType || "residential";
+          var hasOpt = false;
+          for (var i = 0; i < poolEl.options.length; i++) {
+            if (poolEl.options[i].value === poolVal) { hasOpt = true; break; }
+          }
+          if (!hasOpt) {
+            var opt = document.createElement("option");
+            opt.value = poolVal;
+            opt.textContent = poolVal;
+            poolEl.appendChild(opt);
+          }
+          poolEl.value = poolVal;
+          document.getElementById("proxy-country-input").value = summary.country || "US";
+          document.getElementById("proxy-cap-input").value = String(summary.capBytes || 2000000);
+        }
+      }
+
+      function formatShortIso(epochSeconds) {
+        var n = Number(epochSeconds);
+        if (!isFinite(n) || n <= 0) return "never";
+        var ms = n < 1e12 ? n * 1000 : n;
+        return new Date(ms).toISOString().replace("T", " ").slice(0, 16) + " UTC";
+      }
+
       function updateKeyUi(status) {
         var badge = document.getElementById("key-badge");
         var masked = document.getElementById("masked-key-display");
@@ -331,8 +422,8 @@
           document.getElementById("balance-display").textContent = "";
           document.getElementById("pricing-display").textContent = "";
         }
-        if (status && typeof status.proxyConfig === "string") {
-          document.getElementById("proxy-config-input").value = status.proxyConfig;
+        if (status && status.proxySummary) {
+          applyProxySummary(status.proxySummary);
         }
       }
 
@@ -355,21 +446,25 @@
           title.className = "app-title";
           title.textContent = String(mon.name || monId);
 
+          var lastRun = mon.state && mon.state.last_run_at ? formatShortIso(mon.state.last_run_at) : "never";
           var meta = document.createElement("div");
           meta.className = "hint";
-          meta.textContent = monId + " | " + (mon.active ? "Active" : "Paused");
+          meta.textContent = monId + " | " + (mon.active ? "Active" : "Paused") + " | Last run: " + lastRun;
+
+          var row = document.createElement("div");
+          row.className = "btn-row";
 
           var runBtn = document.createElement("button");
           runBtn.type = "button";
           runBtn.className = "secondary";
-          runBtn.style.marginTop = "6px";
           runBtn.textContent = "Run Now";
           runBtn.addEventListener("click", (function (id) {
             return function () {
               setStatus("monitors-status", true, "Running monitor " + id + "...");
               google.script.run
                 .withSuccessHandler(function () {
-                  setStatus("monitors-status", true, "Triggered monitor " + id + ".");
+                  setStatus("monitors-status", true, "Ran monitor " + id + ".");
+                  loadMonitors();
                 })
                 .withFailureHandler(function (err) {
                   setStatus("monitors-status", false, err && err.message ? err.message : String(err));
@@ -378,9 +473,30 @@
             };
           })(monId));
 
+          var toggleBtn = document.createElement("button");
+          toggleBtn.type = "button";
+          toggleBtn.className = "secondary";
+          toggleBtn.textContent = mon.active ? "Pause" : "Resume";
+          toggleBtn.addEventListener("click", (function (id, nextActive) {
+            return function () {
+              setStatus("monitors-status", true, (nextActive ? "Resuming " : "Pausing ") + id + "...");
+              google.script.run
+                .withSuccessHandler(function () {
+                  setStatus("monitors-status", true, (nextActive ? "Resumed " : "Paused ") + id + ".");
+                  loadMonitors();
+                })
+                .withFailureHandler(function (err) {
+                  setStatus("monitors-status", false, err && err.message ? err.message : String(err));
+                })
+                .setApiClayMonitorActive(id, nextActive);
+            };
+          })(monId, !mon.active));
+
+          row.appendChild(runBtn);
+          row.appendChild(toggleBtn);
           card.appendChild(title);
           card.appendChild(meta);
-          card.appendChild(runBtn);
+          card.appendChild(row);
           listEl.appendChild(card);
         }
       }
@@ -536,17 +652,36 @@
           .clearApiKey();
       });
 
+      document.getElementById("proxy-mode-select").addEventListener("change", function (ev) {
+        toggleProxyModeFields(ev.target.value);
+      });
+
       document.getElementById("save-proxy-btn").addEventListener("click", function () {
-        var val = document.getElementById("proxy-config-input").value;
+        var mode = document.getElementById("proxy-mode-select").value;
+        var clearPassEl = document.getElementById("proxy-clear-pass-input");
+        var opts = mode === "own"
+          ? {
+              mode: "own",
+              hostname: document.getElementById("proxy-host-input").value,
+              username: document.getElementById("proxy-user-input").value,
+              password: document.getElementById("proxy-pass-input").value,
+              clearPassword: Boolean(clearPassEl && clearPassEl.checked)
+            }
+          : {
+              mode: "apiclay",
+              poolType: document.getElementById("proxy-pool-input").value,
+              country: document.getElementById("proxy-country-input").value,
+              capBytes: document.getElementById("proxy-cap-input").value
+            };
         google.script.run
           .withSuccessHandler(function (res) {
-            document.getElementById("proxy-config-input").value = res.proxyConfig;
-            setStatus("proxy-status", true, "Proxy configuration saved.");
+            if (res && res.proxySummary) applyProxySummary(res.proxySummary);
+            setStatus("proxy-status", true, "Proxy settings saved.");
           })
           .withFailureHandler(function (err) {
             setStatus("proxy-status", false, err && err.message ? err.message : String(err));
           })
-          .saveProxyConfig(val);
+          .saveProxySettings(opts);
       });
 
       document.getElementById("clear-cache-btn").addEventListener("click", function () {
@@ -560,24 +695,65 @@
           .clearApiClayCache();
       });
 
-      function sendWebsetAction(act) {
-        if (!activeWebsetId) return;
-        setStatus("enrich-status", true, "Sending " + act + " to webset " + activeWebsetId + "...");
+      document.getElementById("webset-id-input").addEventListener("input", function (ev) {
+        setActiveWebsetId(ev.target.value);
+      });
+
+      document.getElementById("check-webset-btn").addEventListener("click", function () {
+        var targetId = String(document.getElementById("webset-id-input").value || activeWebsetId || "").trim();
+        if (!targetId) {
+          setStatus("enrich-status", false, "Enter or run a Webset ID first.");
+          return;
+        }
+        setActiveWebsetId(targetId);
+        setStatus("enrich-status", true, "Checking status for webset " + targetId + "...");
         google.script.run
-          .withSuccessHandler(function () {
-            setStatus("enrich-status", true, "Webset " + activeWebsetId + ": " + act + " succeeded.");
+          .withSuccessHandler(function (summary) {
+            var spendPart = summary && summary.spentCredits !== undefined ? (" | Credits spent: " + summary.spentCredits) : "";
+            var wrotePart = summary && summary.wroteRows > 0 ? (" | Wrote " + summary.wroteRows + " row(s)") : "";
+            var msg = "Webset " + targetId + " (" + summary.status + ") - processed " + summary.processed +
+              ", succeeded " + summary.succeeded + ", skipped " + summary.skipped + ", failed " + summary.failed + wrotePart + spendPart + ".";
+            setStatus("enrich-status", summary.failed === 0, msg);
+            loadAccountOverview();
           })
           .withFailureHandler(function (err) {
             setStatus("enrich-status", false, err && err.message ? err.message : String(err));
           })
-          .controlApiClayWebset(activeWebsetId, act, {});
+          .checkAndWriteApiClayWebset(targetId);
+      });
+
+      function sendWebsetAction(act) {
+        var targetId = String(document.getElementById("webset-id-input").value || activeWebsetId || "").trim();
+        if (!targetId) return;
+        if (act === "cancel" && typeof window !== "undefined" && typeof window.confirm === "function") {
+          if (!window.confirm("Cancel Webset " + targetId + "? Pending rows will be skipped and this cannot be undone.")) {
+            return;
+          }
+        }
+        var bodyObj = {};
+        if (act === "resume") {
+          var capVal = document.getElementById("enrich-cost-cap").value;
+          if (capVal && String(capVal).trim() !== "") {
+            bodyObj.maxCostCredits = Number(capVal);
+          }
+        }
+        setStatus("enrich-status", true, "Sending " + act + " to webset " + targetId + "...");
+        google.script.run
+          .withSuccessHandler(function () {
+            setStatus("enrich-status", true, "Webset " + targetId + ": " + act + " succeeded.");
+          })
+          .withFailureHandler(function (err) {
+            setStatus("enrich-status", false, err && err.message ? err.message : String(err));
+          })
+          .controlApiClayWebset(targetId, act, bodyObj);
       }
 
       document.getElementById("pause-webset-btn").addEventListener("click", function () { sendWebsetAction("pause"); });
       document.getElementById("resume-webset-btn").addEventListener("click", function () { sendWebsetAction("resume"); });
       document.getElementById("cancel-webset-btn").addEventListener("click", function () { sendWebsetAction("cancel"); });
       document.getElementById("export-webset-btn").addEventListener("click", function () {
-        if (!activeWebsetId) return;
+        var targetId = String(document.getElementById("webset-id-input").value || activeWebsetId || "").trim();
+        if (!targetId) return;
         google.script.run
           .withSuccessHandler(function (res) {
             setStatus("enrich-status", true, res && res.url ? ("CSV download URL: " + res.url) : "Export is still building; retry shortly.");
@@ -585,13 +761,43 @@
           .withFailureHandler(function (err) {
             setStatus("enrich-status", false, err && err.message ? err.message : String(err));
           })
-          .exportApiClayWebsetCsv(activeWebsetId);
+          .exportApiClayWebsetCsv(targetId);
+      });
+      document.getElementById("export-webset-jsonl-btn").addEventListener("click", function () {
+        var targetId = String(document.getElementById("webset-id-input").value || activeWebsetId || "").trim();
+        if (!targetId) return;
+        google.script.run
+          .withSuccessHandler(function (res) {
+            setStatus("enrich-status", true, res && res.url ? ("JSONL download URL: " + res.url) : "Export is still building; retry shortly.");
+          })
+          .withFailureHandler(function (err) {
+            setStatus("enrich-status", false, err && err.message ? err.message : String(err));
+          })
+          .exportApiClayWebsetJsonl(targetId);
+      });
+      document.getElementById("delete-webset-btn").addEventListener("click", function () {
+        var targetId = String(document.getElementById("webset-id-input").value || activeWebsetId || "").trim();
+        if (!targetId) return;
+        if (typeof window !== "undefined" && typeof window.confirm === "function") {
+          if (!window.confirm("Delete Webset " + targetId + "? Stored rows will be permanently removed and this cannot be undone.")) {
+            return;
+          }
+        }
+        google.script.run
+          .withSuccessHandler(function () {
+            setActiveWebsetId("");
+            setStatus("enrich-status", true, "Webset " + targetId + " deleted.");
+          })
+          .withFailureHandler(function (err) {
+            setStatus("enrich-status", false, err && err.message ? err.message : String(err));
+          })
+          .deleteApiClayWebset(targetId);
       });
 
       document.getElementById("run-enrich-btn").addEventListener("click", function () {
         var btn = document.getElementById("run-enrich-btn");
         btn.disabled = true;
-        setStatus("enrich-status", true, "Submitting native Webset job...");
+        setStatus("enrich-status", true, "Submitting Webset job...");
 
         var capRaw = document.getElementById("enrich-cost-cap").value;
         var payload = {
@@ -610,11 +816,14 @@
           .withSuccessHandler(function (summary) {
             btn.disabled = false;
             if (summary && summary.websetId) {
-              activeWebsetId = summary.websetId;
-              document.getElementById("webset-controls").style.display = "flex";
+              setActiveWebsetId(summary.websetId);
             }
+            var spendPart = summary.spentCredits !== undefined ? (" | Credits spent: " + summary.spentCredits) : "";
+            var tailNote = (summary.status === "running" || summary.status === "queued")
+              ? " Still running in background; click Check Status / Write Completed Rows once finished."
+              : "";
             var msg = "Webset " + (summary.websetId || "") + " (" + summary.status + ") - processed " + summary.processed +
-              ", succeeded " + summary.succeeded + ", skipped " + summary.skipped + ", failed " + summary.failed + ".";
+              ", succeeded " + summary.succeeded + ", skipped " + summary.skipped + ", failed " + summary.failed + spendPart + "." + tailNote;
             if (summary.errors && summary.errors.length > 0) {
               msg += " First error: " + summary.errors[0];
             }

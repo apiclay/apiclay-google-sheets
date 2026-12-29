@@ -15,6 +15,7 @@ When you invoke `=APICLAY`, `=APICLAY_EXTRACT`, `=APICLAY_SEARCH`, `=APICLAY_DES
 ## Credential Storage and Authentication
 
 - Your personal ApiClay buyer API key is stored per user in Apps Script `PropertiesService.getUserProperties()`. It is never written into spreadsheet cells, shared `DocumentProperties`, or returned in plaintext to the sidebar.
+- If you configure your own proxy credentials in the sidebar, they are stored per user in `PropertiesService.getUserProperties()`, never echoed back to the sidebar UI, used by ApiClay only for that extraction request (never saved to your ApiClay proxy list), and may remain encrypted in a background Webset job record until that Webset is deleted.
 - Google Sheets uses personal buyer API keys (`Authorization: Bearer <api_key>`) managed at [apiclay.com/dashboard/keys](https://apiclay.com/dashboard/keys). You can clear your key anytime in the sidebar or revoke it immediately in the ApiClay dashboard. (ApiClay's OAuth 2.1 sign-in flow serves supported MCP clients such as ChatGPT, Cursor, Claude, Claude Code, and VS Code rather than Google Apps Script.)
 - Read responses may be cached temporarily in per-user `CacheService.getUserCache()` (default 5 minutes) to reduce duplicate credit spend during recalculations.
 

@@ -10,11 +10,13 @@ const CODE_PATH = path.join(__dirname, "..", "Code.gs");
 const MANIFEST_PATH = path.join(__dirname, "..", "appsscript.json");
 const SIDEBAR_PATH = path.join(__dirname, "..", "Sidebar.html");
 
-function createGasHarness({ fetchHandler, sheetMatrix, activeRangeRows } = {}) {
+function createGasHarness({ fetchHandler, sheetMatrix, activeRangeRows, spreadsheetId, sheetName } = {}) {
   const userPropsStore = new Map();
   const userCacheStore = new Map();
   const writtenValues = [];
   const fetchCalls = [];
+  let activeSpreadsheetId = spreadsheetId || "1AbCdEfGhIjKlMnOpQrStUvWxYz";
+  let activeSheetName = sheetName || "Leads";
 
   const matrix = sheetMatrix || [
     ["query", "output"],
@@ -24,7 +26,7 @@ function createGasHarness({ fetchHandler, sheetMatrix, activeRangeRows } = {}) {
   ];
 
   const sheetMock = {
-    getName: () => "Leads",
+    getName: () => activeSheetName,
     getLastColumn: () => matrix[0].length,
     getLastRow: () => matrix.length,
     getActiveRange: () => ({
@@ -98,6 +100,8 @@ function createGasHarness({ fetchHandler, sheetMatrix, activeRangeRows } = {}) {
         const res = fetchHandler(url, opts || {});
         return {
           getResponseCode: () => res.status,
+          getHeaders: () => res.headers || {},
+          getContent: () => Buffer.from(typeof res.body === "string" ? res.body : JSON.stringify(res.body || "")),
           getContentText: () => (typeof res.body === "string" ? res.body : JSON.stringify(res.body)),
         };
       },
@@ -129,9 +133,10 @@ function createGasHarness({ fetchHandler, sheetMatrix, activeRangeRows } = {}) {
     },
     SpreadsheetApp: {
       getActiveSpreadsheet: () => ({
-        getId: () => "1AbCdEfGhIjKlMnOpQrStUvWxYz",
+        getId: () => activeSpreadsheetId,
         getName: () => "Q4 Sales Leads",
         getActiveSheet: () => sheetMock,
+        getSheetByName: (name) => (name === activeSheetName ? sheetMock : null),
       }),
       getActiveSheet: () => sheetMock,
       getUi: () => ({ alert: () => {}, showSidebar: () => {}, createAddonMenu: () => ({ addItem() { return this; }, addSeparator() { return this; }, addToUi() {} }) }),
@@ -147,6 +152,8 @@ function createGasHarness({ fetchHandler, sheetMatrix, activeRangeRows } = {}) {
     writtenValues,
     userPropsStore,
     userCacheStore,
+    setActiveSpreadsheetId: (id) => { activeSpreadsheetId = id; },
+    setActiveSheetName: (name) => { activeSheetName = name; },
   };
 }
 
@@ -508,14 +515,14 @@ test("enrichSelectedRange uses native /v1/websets (create, poll, paginated rows,
       }
       if (url === "https://api.apiclay.com/v1/websets/ws001abc") {
         pollCount++;
-        return { status: 200, body: { webset: { webset_id: "ws001abc", status: pollCount >= 1 ? "completed" : "running", spent_credits: 0.002 } } };
+        return { status: 200, body: { webset: { webset_id: "ws001abc", status: pollCount >= 1 ? "done" : "running", spent_credits: 0.002 } } };
       }
       if (url.startsWith("https://api.apiclay.com/v1/websets/ws001abc/rows")) {
         return {
           status: 200,
           body: {
             rows: [
-              { index: 0, input: { input: "coffee" }, status: "succeeded", result: { title: "Arabica" } },
+              { index: 0, input: { input: "coffee" }, status: "ok", result: { title: "Arabica" } },
               { index: 1, input: { input: "tea" }, status: "failed", error: "Upstream 404" },
             ],
           },
@@ -542,7 +549,7 @@ test("enrichSelectedRange uses native /v1/websets (create, poll, paginated rows,
   });
 
   assert.equal(summary.websetId, "ws001abc");
-  assert.equal(summary.status, "completed");
+  assert.equal(summary.status, "done");
   assert.equal(summary.processed, 2);
   assert.equal(summary.succeeded, 1);
   assert.equal(summary.skipped, 1);
@@ -568,4 +575,423 @@ test("getPublishSheetInfo directs users to Excel / CSV datasource in Publisher S
   assert.equal(info.publishUrl, "https://apiclay.com/dashboard/company/add");
   assert.ok(info.steps[0].includes("Excel / CSV"));
   assert.ok(!info.steps[0].includes("select Google Sheets"));
+});
+
+test("Upstream 401/402 vs ApiClay refusal codes, binary responses, skipped Webset rows, own-proxy safety, days/startDate, GET-body guard, and Monitor pause/resume", () => {
+  let putBody = null;
+  let lastAcctUrl = "";
+  const { api, writtenValues } = createGasHarness({
+    sheetMatrix: [
+      ["query", "output"],
+      ["coffee", ""],
+      ["tea", ""],
+    ],
+    fetchHandler: (url, opts) => {
+      if (url.includes("/v1/api/vendor/upstream401")) {
+        return { status: 401, body: { error: "Invalid upstream token" } };
+      }
+      if (url.includes("/v1/api/vendor/upstream402")) {
+        return { status: 402, body: { message: "Vendor plan required" } };
+      }
+      if (url.includes("/v1/api/vendor/apiclay402")) {
+        return { status: 402, body: { error: "INSUFFICIENT_BALANCE", code: "INSUFFICIENT_BALANCE", message: "Add credits" } };
+      }
+      if (url.includes("/v1/api/vendor/apiclay403")) {
+        return { status: 403, body: { error: "AUTH_FAILED", code: "AUTH_FAILED", message: "Authentication failed" } };
+      }
+      if (url.includes("/v1/api/vendor/screenshot")) {
+        return { status: 200, headers: { "Content-Type": "image/png" }, body: "\x89PNG" };
+      }
+      if (url.startsWith("https://api.apiclay.com/v1/account/status")) {
+        lastAcctUrl = url;
+        return { status: 200, body: { balance: 10, timezone: "America/New_York" } };
+      }
+      if (url === "https://api.apiclay.com/v1/monitors/mon99" && opts.method === "get") {
+        return {
+          status: 200,
+          body: {
+            monitor: {
+              monitor_id: "mon99",
+              name: "Price Watch",
+              target: { vendor: "shop", path: "/price", method: "GET" },
+              schedule: { interval_seconds: 3600 },
+              diff: { mode: "sha256" },
+              webhook: { url: "https://hooks.example.com/m", secret_set: true },
+              active: true,
+              state: { last_run_at: 1735300000 },
+              created_at: 1735200000,
+              updated_at: 1735250000,
+            },
+          },
+        };
+      }
+      if (url === "https://api.apiclay.com/v1/monitors/mon99" && opts.method === "put") {
+        putBody = JSON.parse(opts.payload);
+        return { status: 200, body: { monitor_id: "mon99", monitor: { monitor_id: "mon99", active: putBody.active } } };
+      }
+      if (url === "https://api.apiclay.com/v1/websets" && opts.method === "post") {
+        return { status: 201, body: { webset_id: "wsSkip1", webset: { webset_id: "wsSkip1", status: "done" } } };
+      }
+      if (url.startsWith("https://api.apiclay.com/v1/websets/wsSkip1/rows")) {
+        return {
+          status: 200,
+          body: {
+            rows: [
+              { index: 0, status: "ok", result: { name: "Arabica" } },
+              { index: 1, status: "skipped", result: null, error: "" },
+            ],
+          },
+        };
+      }
+      throw new Error("Unexpected URL: " + url);
+    },
+  });
+
+  api.saveApiKey("apiclay_test_key_9999");
+
+  // Upstream 401/402 must NOT blame ApiClay account/credits
+  assert.throws(() => api.APICLAY("vendor/upstream401"), /upstream API, not your ApiClay account/i);
+  assert.throws(() => api.APICLAY("vendor/upstream402"), /upstream API, not your ApiClay account/i);
+  assert.throws(() => api.APICLAY("vendor/apiclay402"), /ApiClay credits exhausted/i);
+  assert.throws(() => api.APICLAY("vendor/apiclay403"), /ApiClay authentication failed/i);
+
+  // Binary image response returns clear non-text notice
+  const binOut = api.APICLAY("vendor/screenshot");
+  assert.match(binOut, /Binary response \(image\/png/i);
+
+  // Account status supports days & startDate (stripping ISO time suffix)
+  api.getApiClayAccountStatus("America/New_York", true, 5, "2026-12-01T00:00:00Z");
+  assert.ok(lastAcctUrl.includes("days=5"));
+  assert.ok(lastAcctUrl.includes("start_date=2026-12-01"));
+  assert.throws(() => api.getApiClayAccountStatus("UTC", false, 9), /between 1 and 7/i);
+
+  // GET with non-empty body rejected cleanly
+  assert.throws(() => api.callApiClayViaMcp({ vendor: "shop", path: "/items", method: "GET", body: { a: 1 } }), /Cannot send a request body with GET/i);
+  assert.throws(() => api.callAsApiClayClientApp({ appId: "app_test1", vendor: "shop", path: "/items", method: "GET", body: { a: 1 } }), /Cannot send a request body with GET/i);
+
+  // Monitor pause/resume strips read-only keys and webhook.secret_set
+  api.setApiClayMonitorActive("mon99", false);
+  assert.equal(putBody.active, false);
+  assert.equal(putBody.monitor_id, undefined);
+  assert.equal(putBody.state, undefined);
+  assert.equal(putBody.created_at, undefined);
+  assert.equal(putBody.updated_at, undefined);
+  assert.equal(putBody.webhook.secret_set, undefined);
+  assert.equal(putBody.webhook.url, "https://hooks.example.com/m");
+
+  // Skipped Webset rows are counted as skipped, not succeeded
+  const skipSummary = api.enrichSelectedRange({ mode: "route", route: "shop/item", paramName: "q", fieldPath: "name", pollDelayMs: 0 });
+  assert.equal(skipSummary.succeeded, 1);
+  assert.equal(skipSummary.skipped, 1);
+  assert.equal(skipSummary.processed, 1);
+  assert.deepEqual(writtenValues[0].values, [["Arabica"], [""]]);
+
+  // Own-proxy credential hygiene: never echoed back, host validated, password not reused across different hosts
+  assert.throws(() => api.validateOwnProxyHost("http://proxy.example.com:8080"), /omit http:\/\//i);
+  assert.throws(() => api.validateOwnProxyHost("user:pass@proxy.example.com:8080"), /omit http:\/\//i);
+  api.saveProxySettings({ mode: "own", hostname: "proxy1.example.com:8080", username: "u1", password: "secret_proxy_pw_99" });
+  const st1 = api.getApiKeyStatus();
+  assert.ok(!JSON.stringify(st1).includes("secret_proxy_pw_99"));
+  assert.equal(st1.proxySummary.passwordSet, true);
+  // Same host keeps saved password when password left blank
+  api.saveProxySettings({ mode: "own", hostname: "proxy1.example.com:8080", username: "u2", password: "" });
+  assert.equal(api.getApiKeyStatus().proxySummary.passwordSet, true);
+  // Changing host without entering new password clears saved password (host-match guard)
+  api.saveProxySettings({ mode: "own", hostname: "proxy2.example.com:8080", username: "u2", password: "" });
+  assert.equal(api.getApiKeyStatus().proxySummary.passwordSet, false);
+
+  // ISO timestamp formatting
+  assert.equal(api.formatIsoTimestamp(1735300000), "2024-12-27T11:46:40.000Z");
+});
+
+test("Red-team fixes: WAF 403, proxy-scoped extract cache & invalidation, non-destructive writeback, checkAndWriteApiClayWebset, cycle guard, status=done, delete/export.jsonl/resume cap, and async runs", () => {
+  const seenCalls = [];
+  let extractHits = 0;
+  let websetPolls = 0;
+  let lastResumeBody = null;
+
+  const { api, writtenValues } = createGasHarness({
+    sheetMatrix: [
+      ["query", "existing_out"],
+      ["row0", "Old 0"],
+      ["", "Keep Blank Cell"],
+      ["row2", "Keep Skipped Cell"],
+    ],
+    fetchHandler: (url, opts) => {
+      seenCalls.push({ url, method: opts.method, headers: opts.headers, body: opts.payload });
+      if (url.includes("/v1/api/apiclay/extract")) {
+        extractHits++;
+        return { status: 200, body: "extract #" + extractHits + " via " + opts.headers["X-Proxy-Config"] };
+      }
+      if (url === "https://api.apiclay.com/v1/websets" && opts.method === "post") {
+        return { status: 201, body: { webset_id: "wsLong1", webset: { webset_id: "wsLong1", status: "running" } } };
+      }
+      if (url === "https://api.apiclay.com/v1/websets/wsLong1" && opts.method === "get") {
+        websetPolls++;
+        return { status: 200, body: { webset: { webset_id: "wsLong1", status: websetPolls >= 2 ? "done" : "running", spent_credits: 0.005 } } };
+      }
+      if (url.startsWith("https://api.apiclay.com/v1/websets/wsLong1/rows")) {
+        return {
+          status: 200,
+          body: {
+            rows: [
+              { index: 0, status: "ok", result: { label: "Updated 0" } },
+              { index: 1, status: "skipped", result: null },
+            ],
+            next_offset: 0,
+          },
+        };
+      }
+      if (url === "https://api.apiclay.com/v1/websets/wsLong1/resume") {
+        lastResumeBody = JSON.parse(opts.payload);
+        return { status: 200, body: { webset: { webset_id: "wsLong1", status: "queued" } } };
+      }
+      if (url === "https://api.apiclay.com/v1/websets/wsLong1/export.jsonl") {
+        return { status: 200, body: { url: "https://cdn.apiclay.com/wsLong1.jsonl", format: "jsonl" } };
+      }
+      if (url === "https://api.apiclay.com/v1/websets/wsLong1" && opts.method === "delete") {
+        return { status: 200, body: { deleted: true } };
+      }
+      if (url.includes("/v1/api/apiclay/runs/run88")) {
+        return { status: 200, body: { run_id: "run88", status: "succeeded", done: true } };
+      }
+      if (url.includes("/v1/api/acme/slow")) {
+        return { status: 202, body: { run_id: "run88", status: "queued" } };
+      }
+      throw new Error("Unexpected URL: " + url);
+    },
+  });
+
+  // WAF 403 must not blame ApiClay API key
+  assert.match(api.formatApiClayHttpError(403, "<html>WAF</html>", false), /^ApiClay HTTP 403:/);
+  assert.doesNotMatch(api.formatApiClayHttpError(403, "<html>WAF</html>", false), /authentication failed/i);
+  assert.match(
+    api.formatApiClayHttpError(403, JSON.stringify({ code: "AUTH_FAILED", error: "AUTH_FAILED", message: "bad" }), false),
+    /ApiClay authentication failed/i
+  );
+
+  // Own-proxy Webset Extract requires non-empty username & password
+  assert.throws(
+    () => api.toWebsetProxyConfig('{"hostname":"proxy.example.com:8080","username":"","password":""}'),
+    /non-empty proxy username and password/i
+  );
+
+  api.saveApiKey("apiclay_test_key_9999");
+
+  // Extract cache respects proxy changes & saveProxySettings invalidates cache
+  const ex1 = api.APICLAY_EXTRACT("https://example.org", "markdown");
+  const ex2 = api.APICLAY_EXTRACT("https://example.org", "markdown");
+  assert.equal(ex1, ex2);
+  assert.equal(extractHits, 1);
+
+  api.saveProxySettings({ mode: "apiclay", poolType: "residential", country: "DE", capBytes: 2000000 });
+  const exDe = api.APICLAY_EXTRACT("https://example.org", "markdown");
+  assert.equal(extractHits, 2);
+  assert.ok(exDe.includes('"country":"DE"'));
+
+  // Long-running Webset: stops after maxPollAttempts without wiping existing cells, then checkAndWriteApiClayWebset writes non-destructively & stops on cycle
+  const initialRun = api.enrichSelectedRange({
+    mode: "route",
+    route: "acme/lookup",
+    paramName: "q",
+    fieldPath: "label",
+    outputColumnOffset: 1,
+    maxPollAttempts: 1,
+    pollDelayMs: 0,
+  });
+  assert.equal(initialRun.status, "running");
+  assert.equal(writtenValues.length, 0);
+
+  const resumedWrite = api.checkAndWriteApiClayWebset("wsLong1");
+  assert.equal(resumedWrite.status, "done");
+  assert.equal(resumedWrite.wroteRows, 1);
+  assert.deepEqual(writtenValues[0].values, [["Updated 0"], ["Keep Blank Cell"], ["Keep Skipped Cell"]]);
+
+  // Empty-input early return uses status="done"
+  const { api: emptyApi } = createGasHarness({ sheetMatrix: [["hdr", "out"], ["   ", "Keep"]] });
+  emptyApi.saveApiKey("apiclay_test_key_9999");
+  const emptyRes = emptyApi.enrichSelectedRange({ mode: "route", route: "acme/lookup", paramName: "q", pollDelayMs: 0 });
+  assert.equal(emptyRes.status, "done");
+
+  // Resume with max_cost_credits, export.jsonl, delete, and async runs
+  api.controlApiClayWebset("wsLong1", "resume", { maxCostCredits: 2.5 });
+  assert.deepEqual(lastResumeBody, { max_cost_credits: 2.5 });
+  assert.equal(api.exportApiClayWebsetJsonl("wsLong1").format, "jsonl");
+  assert.equal(api.deleteApiClayWebset("wsLong1").deleted, true);
+
+  api.fetchApiClayRoute("acme/slow", "{}", { asyncMode: true });
+  assert.equal(seenCalls[seenCalls.length - 1].headers["X-ApiClay-Async"], "true");
+  assert.equal(api.getApiClayAsyncRun("run88").done, true);
+  assert.equal(api.cancelApiClayAsyncRun("run88").status, "succeeded");
+  assert.equal(api.approveApiClayAsyncRun("run88", { otp: "123456" }).done, true);
+
+  // Verify Sidebar exposes clearPassword checkbox and new Webset controls
+  const sidebarHtml = fs.readFileSync(path.join(__dirname, "..", "Sidebar.html"), "utf8");
+  assert.ok(sidebarHtml.includes("proxy-clear-pass-input"));
+  assert.ok(sidebarHtml.includes("clearPassword:"));
+  assert.ok(sidebarHtml.includes("check-webset-btn"));
+  assert.ok(sidebarHtml.includes("export-webset-jsonl-btn"));
+  assert.ok(sidebarHtml.includes("delete-webset-btn"));
+});
+
+test("Round-2 fixes: cross-spreadsheet/tab guard, RLE row spans under 9KB, running detail.counts, saveApiKey/clearApiKey cache invalidation, deleteWebset clears context, strict startDate, and bounded formatIsoTimestamp", () => {
+  let routeHits = 0;
+  let rowsCalls = 0;
+  let wsStatus = "running";
+
+  const {
+    api,
+    userPropsStore,
+    writtenValues,
+    setActiveSpreadsheetId,
+    setActiveSheetName,
+  } = createGasHarness({
+    spreadsheetId: "ss_origin_A",
+    sheetName: "Leads",
+    sheetMatrix: [
+      ["query", "out"],
+      ["alpha", "Old A"],
+      ["", "Keep Blank"],
+      ["beta", "Old B"],
+    ],
+    fetchHandler: (url, opts) => {
+      if (url.includes("/v1/api/private/secret")) {
+        routeHits++;
+        return { status: 200, body: { owner: opts.headers.Authorization, hit: routeHits } };
+      }
+      if (url === "https://api.apiclay.com/v1/websets" && opts.method === "post") {
+        return {
+          status: 201,
+          body: {
+            webset_id: "wsGuard1",
+            webset: {
+              webset_id: "wsGuard1",
+              status: "running",
+              counts: { total: 2, done: 1, ok: 1, failed: 0, skipped: 0 },
+            },
+          },
+        };
+      }
+      if (url === "https://api.apiclay.com/v1/websets/wsGuard1" && opts.method === "get") {
+        return {
+          status: 200,
+          body: {
+            webset: {
+              webset_id: "wsGuard1",
+              status: wsStatus,
+              spent_credits: 0.02,
+              counts: wsStatus === "running"
+                ? { total: 2, done: 1, ok: 1, failed: 0, skipped: 0 }
+                : { total: 2, done: 2, ok: 2, failed: 0, skipped: 0 },
+            },
+          },
+        };
+      }
+      if (url.startsWith("https://api.apiclay.com/v1/websets/wsGuard1/rows")) {
+        rowsCalls++;
+        return {
+          status: 200,
+          body: {
+            rows: [
+              { index: 0, status: "ok", result: { label: "New A" } },
+              { index: 1, status: "ok", result: { label: "New B" } },
+            ],
+            next_offset: null,
+          },
+        };
+      }
+      if (url === "https://api.apiclay.com/v1/websets/wsGuard1" && opts.method === "delete") {
+        return { status: 200, body: { deleted: true } };
+      }
+      if (url.includes("/v1/account/status")) {
+        return { status: 200, body: { balance: 12 } };
+      }
+      throw new Error("Unexpected URL: " + url);
+    },
+  });
+
+  // saveApiKey & clearApiKey must invalidate CacheService so switching keys never returns stale data
+  api.saveApiKey("apiclay_key_alpha_1111");
+  const r1 = api.APICLAY("private/secret", "{}", "owner");
+  assert.equal(r1, "Bearer apiclay_key_alpha_1111");
+  assert.equal(routeHits, 1);
+  // Cached within same key
+  assert.equal(api.APICLAY("private/secret", "{}", "owner"), "Bearer apiclay_key_alpha_1111");
+  assert.equal(routeHits, 1);
+  // Switching API key invalidates cache
+  api.saveApiKey("apiclay_key_beta_2222");
+  const r2 = api.APICLAY("private/secret", "{}", "owner");
+  assert.equal(r2, "Bearer apiclay_key_beta_2222");
+  assert.equal(routeHits, 2);
+  // Clearing key invalidates cache too
+  api.clearApiKey();
+  api.saveApiKey("apiclay_key_beta_2222");
+  api.APICLAY("private/secret", "{}", "owner");
+  assert.equal(routeHits, 3);
+
+  // RLE row spans compress 10,000 contiguous rows well under 9 KB and round-trip sparse indices
+  const tenK = Array.from({ length: 10000 }, (_, i) => i);
+  const encodedTenK = JSON.parse(JSON.stringify(api.encodeRowIndexSpans(tenK)));
+  assert.deepEqual(encodedTenK, [[0, 10000]]);
+  assert.ok(JSON.stringify(encodedTenK).length < 100);
+  assert.equal(api.decodeRowIndexSpans(encodedTenK).length, 10000);
+  const sparse = [0, 1, 2, 5, 6, 10];
+  assert.deepEqual(JSON.parse(JSON.stringify(api.encodeRowIndexSpans(sparse))), [[0, 3], [5, 2], [10, 1]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(api.decodeRowIndexSpans(api.encodeRowIndexSpans(sparse)))), sparse);
+
+  // Running Webset reports live detail.counts & stores spreadsheetId + RLE sheetRowSpans
+  const initialRun = api.enrichSelectedRange({
+    mode: "route",
+    route: "acme/lookup",
+    paramName: "q",
+    fieldPath: "label",
+    outputColumnOffset: 1,
+    maxPollAttempts: 1,
+    pollDelayMs: 0,
+  });
+  assert.equal(initialRun.status, "running");
+  assert.equal(initialRun.processed, 1);
+  assert.equal(initialRun.succeeded, 1);
+  assert.equal(initialRun.skipped, 1); // 1 blank sheet row
+  assert.equal(rowsCalls, 0);
+
+  const storedCtx = JSON.parse(userPropsStore.get("APICLAY_LAST_WEBSET_RUN"));
+  assert.equal(storedCtx.spreadsheetId, "ss_origin_A");
+  assert.equal(storedCtx.sheetName, "Leads");
+  assert.deepEqual(storedCtx.sheetRowSpans, [[0, 1], [2, 1]]);
+  assert.equal(storedCtx.sheetRowIndices, undefined);
+
+  // Done Webset must REFUSE to write into a different spreadsheet
+  wsStatus = "done";
+  setActiveSpreadsheetId("ss_other_B");
+  const wrongSs = api.checkAndWriteApiClayWebset("wsGuard1");
+  assert.equal(wrongSs.wroteRows, 0);
+  assert.equal(wrongSs.succeeded, 2);
+  assert.equal(writtenValues.length, 0);
+  assert.equal(rowsCalls, 0);
+
+  // Same spreadsheet but renamed/missing tab must also REFUSE writeback (no active-sheet fallback)
+  setActiveSpreadsheetId("ss_origin_A");
+  setActiveSheetName("DifferentTab");
+  const wrongTab = api.checkAndWriteApiClayWebset("wsGuard1");
+  assert.equal(wrongTab.wroteRows, 0);
+  assert.equal(writtenValues.length, 0);
+  assert.equal(rowsCalls, 0);
+
+  // Exact matching spreadsheetId + tab writes cleanly
+  setActiveSheetName("Leads");
+  const matched = api.checkAndWriteApiClayWebset("wsGuard1");
+  assert.equal(matched.wroteRows, 2);
+  assert.equal(matched.succeeded, 2);
+  assert.deepEqual(writtenValues[0].values, [["New A"], ["Keep Blank"], ["New B"]]);
+
+  // deleteApiClayWebset clears APICLAY_LAST_WEBSET_RUN when matching
+  api.deleteApiClayWebset("wsGuard1");
+  assert.equal(userPropsStore.has("APICLAY_LAST_WEBSET_RUN"), false);
+
+  // Bounded formatIsoTimestamp & strict startDate
+  assert.equal(api.formatIsoTimestamp(1e20), "");
+  assert.equal(api.formatIsoTimestamp(Infinity), "");
+  assert.throws(() => api.getApiClayAccountStatus("UTC", true, 5, "2026-04-01Tgarbage"), /YYYY-MM-DD/i);
+  assert.throws(() => api.getApiClayAccountStatus("UTC", true, 5, "2026-02-30"), /valid calendar date/i);
 });
