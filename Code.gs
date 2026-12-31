@@ -17,8 +17,7 @@
  *   - Account:  getApiClayAccountStatus, getApiClayPricingCatalog
  *   - Monitors: listApiClayMonitors, createApiClayMonitor, updateApiClayMonitor,
  *               deleteApiClayMonitor, runApiClayMonitor, getApiClayMonitorDeliveries
- *   - MCP:      callApiClayViaMcp, listApiClayClientApps, createApiClayClientApp,
- *               addApiClayClientAppRoutes, updateApiClayClientApp, callAsApiClayClientApp
+ *   - MCP:      listApiClayClientApps, createApiClayClientApp, updateApiClayClientApp
  *
  * Security & billing design:
  *   - API keys are stored per-user in PropertiesService.getUserProperties() and never written
@@ -419,17 +418,6 @@ function getApiKeyStatus() {
   };
 }
 
-function saveProxyConfig(proxyJson) {
-  var normalized = validateProxyConfigJson(proxyJson);
-  PropertiesService.getUserProperties().setProperty(APICLAY_PROP_PROXY_CONFIG, normalized);
-  clearApiClayCache();
-  var summary = getProxySummary(normalized);
-  return {
-    proxyConfig: summary.mode === "own" ? "" : normalized,
-    proxySummary: summary
-  };
-}
-
 function saveProxySettings(options) {
   options = options || {};
   var mode = String(options.mode || "apiclay").trim().toLowerCase();
@@ -757,22 +745,6 @@ function formatBinaryNotice(contentType, response) {
   return "[Binary response (" + base + (size > 0 ? ", " + size + " bytes" : "") + ") cannot be displayed in a spreadsheet cell]";
 }
 
-function formatIsoTimestamp(epochSeconds) {
-  if (epochSeconds === undefined || epochSeconds === null || epochSeconds === "") {
-    return "";
-  }
-  var n = Number(epochSeconds);
-  if (!Number.isFinite(n) || n <= 0) {
-    return "";
-  }
-  var ms = n < 1e12 ? n * 1000 : n;
-  if (!Number.isFinite(ms) || Math.abs(ms) > 8.64e15) {
-    return "";
-  }
-  var d = new Date(ms);
-  return isNaN(d.getTime()) ? "" : d.toISOString();
-}
-
 function formatApiClayHttpError(status, bodyText, isCalledApi) {
   var detail = "";
   var ownCode = "";
@@ -999,24 +971,6 @@ function requestApiClayRoute(url, apiKey, asyncMode, cacheKey) {
     if (!asyncMode) cachePut(cacheKey, text);
     return { data: text, fromCache: false };
   }
-}
-
-function getApiClayAsyncRun(runId) {
-  var id = validateBridgeId(runId, "runId");
-  return fetchApiClayJson("GET", "/v1/api/apiclay/runs/" + id, null, false);
-}
-
-function cancelApiClayAsyncRun(runId) {
-  var id = validateBridgeId(runId, "runId");
-  return fetchApiClayJson("DELETE", "/v1/api/apiclay/runs/" + id, null, false);
-}
-
-function approveApiClayAsyncRun(runId, payload) {
-  var id = validateBridgeId(runId, "runId");
-  if (payload !== undefined && (typeof payload !== "object" || payload === null || Array.isArray(payload))) {
-    throw new Error("Approval payload must be an object.");
-  }
-  return fetchApiClayJson("POST", "/v1/api/apiclay/runs/" + id + "/approve", payload || {}, false);
 }
 
 /**
@@ -1324,23 +1278,6 @@ function createApiClayClientApp(options) {
   return callApiClayMcpTool("apiclay_client_app_create", args, false);
 }
 
-function addApiClayClientAppRoutes(options) {
-  options = options || {};
-  var appId = validateClientAppId(options.app_id || options.appId);
-  var args = { app_id: appId };
-  if (options.routes && options.routes.length > 0) {
-    args.routes = validateClientAppRoutes(options.routes);
-  }
-  var origins = options.web_origins || options.webOrigins;
-  if (origins && origins.length > 0) {
-    args.web_origins = validateWebOrigins(origins);
-  }
-  if (!args.routes && !args.web_origins) {
-    throw new Error("Provide at least one route or web_origin to add.");
-  }
-  return callApiClayMcpTool("apiclay_client_app_add", args, false);
-}
-
 function updateApiClayClientApp(options) {
   options = options || {};
   var appId = validateClientAppId(options.app_id || options.appId);
@@ -1382,101 +1319,6 @@ function updateApiClayClientApp(options) {
     throw new Error("Provide at least one field to update.");
   }
   return callApiClayMcpTool("apiclay_client_app_update", args, false);
-}
-
-function callApiClayViaMcp(options) {
-  options = options || {};
-  var vendor = validateVendorName(options.vendor);
-  var routePath = String(options.path || "").trim();
-  if (!routePath) {
-    throw new Error("path is required.");
-  }
-  normalizeApiClayRoute(vendor + "/" + routePath.replace(/^\/+/, ""));
-  var method = validateHttpMethod(options.method, "GET");
-  var args = { vendor: vendor, path: routePath, method: method };
-  if (options.query !== undefined && options.query !== null) {
-    if (typeof options.query !== "object" || Array.isArray(options.query)) {
-      throw new Error("query must be a plain object.");
-    }
-    var cleanQuery = {};
-    var qKeys = Object.keys(options.query);
-    for (var i = 0; i < qKeys.length; i++) {
-      var qv = options.query[qKeys[i]];
-      if (qv !== undefined && qv !== null) cleanQuery[qKeys[i]] = String(qv);
-    }
-    args.query = cleanQuery;
-  }
-  if (options.body !== undefined && options.body !== null) {
-    if (method === "GET" || method === "HEAD") {
-      throw new Error("Cannot send a request body with " + method + ". Use query parameters or choose POST/PUT/PATCH.");
-    }
-    if (typeof options.body !== "object" || Array.isArray(options.body)) {
-      throw new Error("body must be a JSON object.");
-    }
-    args.body = options.body;
-  }
-  if (options.headers !== undefined && options.headers !== null) {
-    if (typeof options.headers !== "object" || Array.isArray(options.headers)) {
-      throw new Error("headers must be a plain object.");
-    }
-    var cleanHeaders = {};
-    var hKeys = Object.keys(options.headers);
-    for (var j = 0; j < hKeys.length; j++) {
-      var hk = String(hKeys[j]).trim();
-      var lower = hk.toLowerCase();
-      if (lower === "authorization" || lower === "token" || lower === "cookie" || lower === "host") {
-        throw new Error("Header '" + hk + "' cannot be forwarded via apiclay_call_api.");
-      }
-      var hv = options.headers[hKeys[j]];
-      if (hv !== undefined && hv !== null) {
-        var hvStr = String(hv);
-        if (/[\r\n\x00]/.test(hk + hvStr)) throw new Error("Invalid header characters.");
-        cleanHeaders[hk] = hvStr;
-      }
-    }
-    args.headers = cleanHeaders;
-  }
-  return callApiClayMcpTool("apiclay_call_api", args, false);
-}
-
-function callAsApiClayClientApp(options) {
-  options = options || {};
-  var appId = validateClientAppId(options.app_id || options.appId);
-  var vendor = validateClientAppVendor(options.vendor);
-  var routePath = String(options.path || "").trim();
-  if (!routePath) {
-    throw new Error("path is required.");
-  }
-  normalizeApiClayRoute(vendor + "/" + routePath.replace(/^\/+/, ""));
-  var method = validateHttpMethod(options.method, "GET");
-  var args = {
-    app_id: appId,
-    vendor: vendor,
-    path: routePath,
-    method: method
-  };
-  if (options.query !== undefined && options.query !== null) {
-    if (typeof options.query !== "object" || Array.isArray(options.query)) {
-      throw new Error("query must be a plain object.");
-    }
-    var cleanQuery = {};
-    var qKeys = Object.keys(options.query);
-    for (var i = 0; i < qKeys.length; i++) {
-      var qv = options.query[qKeys[i]];
-      if (qv !== undefined && qv !== null) cleanQuery[qKeys[i]] = String(qv);
-    }
-    args.query = cleanQuery;
-  }
-  if (options.body !== undefined && options.body !== null) {
-    if (method === "GET" || method === "HEAD") {
-      throw new Error("Cannot send a request body with " + method + ". Use query parameters or choose POST/PUT/PATCH.");
-    }
-    if (typeof options.body !== "object" || Array.isArray(options.body)) {
-      throw new Error("body must be a JSON object.");
-    }
-    args.body = options.body;
-  }
-  return callApiClayMcpTool("apiclay_client_app_call", args, false);
 }
 
 // -- Native /v1/websets bulk enrichment -------------------------------------
@@ -2122,7 +1964,6 @@ if (typeof module !== "undefined" && module.exports) {
     clearApiKey: clearApiKey,
     maskApiKey: maskApiKey,
     getApiKeyStatus: getApiKeyStatus,
-    saveProxyConfig: saveProxyConfig,
     saveProxySettings: saveProxySettings,
     requireApiKey: requireApiKey,
     clearApiClayCache: clearApiClayCache,
@@ -2131,13 +1972,9 @@ if (typeof module !== "undefined" && module.exports) {
     extractFieldPath: extractFieldPath,
     formatForSheetCell: formatForSheetCell,
     isTextContentType: isTextContentType,
-    formatIsoTimestamp: formatIsoTimestamp,
     formatApiClayHttpError: formatApiClayHttpError,
     fetchApiClayJson: fetchApiClayJson,
     fetchApiClayRoute: fetchApiClayRoute,
-    getApiClayAsyncRun: getApiClayAsyncRun,
-    cancelApiClayAsyncRun: cancelApiClayAsyncRun,
-    approveApiClayAsyncRun: approveApiClayAsyncRun,
     callApiClayMcpTool: callApiClayMcpTool,
     APICLAY: APICLAY,
     APICLAY_EXTRACT: APICLAY_EXTRACT,
@@ -2149,12 +1986,9 @@ if (typeof module !== "undefined" && module.exports) {
     describeApiClayVendor: describeApiClayVendor,
     getApiClayAccountStatus: getApiClayAccountStatus,
     getApiClayPricingCatalog: getApiClayPricingCatalog,
-    callApiClayViaMcp: callApiClayViaMcp,
     listApiClayClientApps: listApiClayClientApps,
     createApiClayClientApp: createApiClayClientApp,
-    addApiClayClientAppRoutes: addApiClayClientAppRoutes,
     updateApiClayClientApp: updateApiClayClientApp,
-    callAsApiClayClientApp: callAsApiClayClientApp,
     createApiClayWebset: createApiClayWebset,
     listApiClayWebsets: listApiClayWebsets,
     getApiClayWebsetStatus: getApiClayWebsetStatus,

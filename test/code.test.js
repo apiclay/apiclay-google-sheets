@@ -355,7 +355,7 @@ test("Account status (=APICLAY_BALANCE), pricing catalog, and Monitors /v1/ REST
   assert.equal(seen.length, 7);
 });
 
-test("Client Apps MCP helpers, apiclay_call_api, and =APICLAY_CLIENT_APPS list vs detail match schemas", () => {
+test("Client Apps MCP helpers and =APICLAY_CLIENT_APPS list vs detail match schemas", () => {
   const seenTools = [];
   const { api } = createGasHarness({
     fetchHandler: (url, opts) => {
@@ -396,11 +396,8 @@ test("Client Apps MCP helpers, apiclay_call_api, and =APICLAY_CLIENT_APPS list v
       if (rpc.params.name === "apiclay_client_app_create") {
         return { status: 200, body: { jsonrpc: "2.0", id: 1, result: { structuredContent: { app_id: "app_new_01" } } } };
       }
-      if (rpc.params.name === "apiclay_client_app_add" || rpc.params.name === "apiclay_client_app_update") {
+      if (rpc.params.name === "apiclay_client_app_update") {
         return { status: 200, body: { jsonrpc: "2.0", id: 1, result: { structuredContent: { app: { app_id: "app_web123", paused: true } } } } };
-      }
-      if (rpc.params.name === "apiclay_client_app_call" || rpc.params.name === "apiclay_call_api") {
-        return { status: 200, body: { jsonrpc: "2.0", id: 1, result: { structuredContent: { status: 200, body: { ok: true } } } } };
       }
       throw new Error("Unexpected tool: " + rpc.params.name);
     },
@@ -423,22 +420,15 @@ test("Client Apps MCP helpers, apiclay_call_api, and =APICLAY_CLIENT_APPS list v
     webOrigins: ["https://shop.example.com"],
   });
   assert.equal(created.app_id, "app_new_01");
-  api.addApiClayClientAppRoutes({ appId: "app_web123", webOrigins: ["https://www.example.com"] });
   api.updateApiClayClientApp({ appId: "app_web123", paused: true, localCallsPerHour: 150 });
-  assert.equal(api.callAsApiClayClientApp({ appId: "app_web123", vendor: "foodrecipe", path: "/search", query: { q: "paneer" } }).status, 200);
-  assert.equal(api.callApiClayViaMcp({ vendor: "foodrecipe", path: "/search", query: { q: "coffee" } }).status, 200);
 
-  assert.throws(() => api.callApiClayViaMcp({ vendor: "foodrecipe", path: "/search", headers: { Authorization: "Bearer x" } }), /cannot be forwarded/i);
   assert.throws(() => api.listApiClayClientApps("apiclay_secret_must_not_be_app_id"), /secret apiclay_\* API key/i);
   assert.throws(() => api.updateApiClayClientApp({ appId: "app_web123", localCallsPerHour: true }), /non-negative integer/i);
   assert.deepEqual(seenTools, [
     "apiclay_client_apps_list",
     "apiclay_client_apps_list",
     "apiclay_client_app_create",
-    "apiclay_client_app_add",
     "apiclay_client_app_update",
-    "apiclay_client_app_call",
-    "apiclay_call_api",
   ]);
 });
 
@@ -464,7 +454,7 @@ test("Forward-compatibility: future server enums/caps pass through to UrlFetchAp
   });
 
   api.saveApiKey("apiclay_test_key_9999");
-  api.saveProxyConfig('{"apiclay":"satellite","country":"JP","cap_bytes":5000000}');
+  api.saveProxySettings({ mode: "apiclay", poolType: "satellite", country: "JP", capBytes: 5000000 });
   assert.deepEqual(JSON.parse(JSON.stringify(api.toWebsetProxyConfig('{"apiclay":"satellite","country":"JP","cap_bytes":5000000}'))), {
     visibility: "apiclay",
     type: "satellite",
@@ -671,10 +661,6 @@ test("Upstream 401/402 vs ApiClay refusal codes, binary responses, skipped Webse
   assert.ok(lastAcctUrl.includes("start_date=2026-12-01"));
   assert.throws(() => api.getApiClayAccountStatus("UTC", false, 9), /between 1 and 7/i);
 
-  // GET with non-empty body rejected cleanly
-  assert.throws(() => api.callApiClayViaMcp({ vendor: "shop", path: "/items", method: "GET", body: { a: 1 } }), /Cannot send a request body with GET/i);
-  assert.throws(() => api.callAsApiClayClientApp({ appId: "app_test1", vendor: "shop", path: "/items", method: "GET", body: { a: 1 } }), /Cannot send a request body with GET/i);
-
   // Monitor pause/resume strips read-only keys and webhook.secret_set
   api.setApiClayMonitorActive("mon99", false);
   assert.equal(putBody.active, false);
@@ -706,11 +692,9 @@ test("Upstream 401/402 vs ApiClay refusal codes, binary responses, skipped Webse
   api.saveProxySettings({ mode: "own", hostname: "proxy2.example.com:8080", username: "u2", password: "" });
   assert.equal(api.getApiKeyStatus().proxySummary.passwordSet, false);
 
-  // ISO timestamp formatting
-  assert.equal(api.formatIsoTimestamp(1735300000), "2024-12-27T11:46:40.000Z");
 });
 
-test("Red-team fixes: WAF 403, proxy-scoped extract cache & invalidation, non-destructive writeback, checkAndWriteApiClayWebset, cycle guard, status=done, delete/export.jsonl/resume cap, and async runs", () => {
+test("WAF 403, proxy-scoped extract cache & invalidation, non-destructive writeback, checkAndWriteApiClayWebset, cycle guard, status=done, delete/export.jsonl and resume cap", () => {
   const seenCalls = [];
   let extractHits = 0;
   let websetPolls = 0;
@@ -827,9 +811,6 @@ test("Red-team fixes: WAF 403, proxy-scoped extract cache & invalidation, non-de
 
   api.fetchApiClayRoute("acme/slow", "{}", { asyncMode: true });
   assert.equal(seenCalls[seenCalls.length - 1].headers["X-ApiClay-Async"], "true");
-  assert.equal(api.getApiClayAsyncRun("run88").done, true);
-  assert.equal(api.cancelApiClayAsyncRun("run88").status, "succeeded");
-  assert.equal(api.approveApiClayAsyncRun("run88", { otp: "123456" }).done, true);
 
   // Verify Sidebar exposes clearPassword checkbox and new Webset controls
   const sidebarHtml = fs.readFileSync(path.join(__dirname, "..", "Sidebar.html"), "utf8");
@@ -841,7 +822,7 @@ test("Red-team fixes: WAF 403, proxy-scoped extract cache & invalidation, non-de
   assert.ok(sidebarHtml.includes("delete-webset-btn"));
 });
 
-test("Round-2 fixes: cross-spreadsheet/tab guard, RLE row spans under 9KB, running detail.counts, saveApiKey/clearApiKey cache invalidation, deleteWebset clears context, strict startDate, and bounded formatIsoTimestamp", () => {
+test("Cross-spreadsheet/tab guard, RLE row spans under 9KB, running detail.counts, saveApiKey/clearApiKey cache invalidation, deleteWebset clears context, strict startDate", () => {
   let routeHits = 0;
   let rowsCalls = 0;
   let wsStatus = "running";
@@ -996,14 +977,12 @@ test("Round-2 fixes: cross-spreadsheet/tab guard, RLE row spans under 9KB, runni
   api.deleteApiClayWebset("wsGuard1");
   assert.equal(userPropsStore.has("APICLAY_LAST_WEBSET_RUN"), false);
 
-  // Bounded formatIsoTimestamp & strict startDate
-  assert.equal(api.formatIsoTimestamp(1e20), "");
-  assert.equal(api.formatIsoTimestamp(Infinity), "");
+  // Strict startDate
   assert.throws(() => api.getApiClayAccountStatus("UTC", true, 5, "2026-04-01Tgarbage"), /YYYY-MM-DD/i);
   assert.throws(() => api.getApiClayAccountStatus("UTC", true, 5, "2026-02-30"), /valid calendar date/i);
 });
 
-test("Error-contract fixes (#311/#317): /extract SOURCE_UNAVAILABLE is upstream, 429 POLICY_LIMIT_EXCEEDED is ApiClay rate limit (not 405/413), and 403 ROUTE_NOT_ALLOWED/DOMAIN_NOT_ALLOWED attribute to ApiClay", () => {
+test("Error messages: /extract SOURCE_UNAVAILABLE is upstream, 429 POLICY_LIMIT_EXCEEDED is ApiClay rate limit (not 405/413), and 403 ROUTE_NOT_ALLOWED/DOMAIN_NOT_ALLOWED attribute to ApiClay", () => {
   const { api } = createGasHarness({
     fetchHandler: (url) => {
       if (url.includes("status%3D401")) {

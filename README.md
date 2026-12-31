@@ -1,47 +1,98 @@
-# ApiClay for Google Sheets
+# ApiClay for Google Sheets: REST API Connector, JSON Import and Web Scraper
 
-Call 1,500+ REST APIs, extract webpages, run server-side Websets bulk enrichment, check balances, and manage monitors or Client Apps inside Google Sheets.
+Import REST API data into Google Sheets without writing code. Search for an API, fill its inputs from your cells, and put the answer in the sheet with a formula or a bulk job. You can also scrape web pages into rows, and watch a price or another value for changes. The APIs come from [ApiClay](https://apiclay.com), and one API key works for all of them.
 
-## What It Does
+## Features
 
-ApiClay for Google Sheets connects spreadsheets to `https://api.apiclay.com` using minimal Google Workspace OAuth scopes (`spreadsheets.currentonly`, `script.external_request`, `script.container.ui`) and a strict `urlFetchWhitelist` pinned to `https://api.apiclay.com/`.
+- **API connector:** search for an API, or paste a cURL command, and choose which values of the JSON answer you want.
+- **Formulas:** call an API or read a web page from any cell with `=APICLAY()` and `=APICLAY_EXTRACT()`.
+- **Bulk enrichment:** run one API for up to 10,000 rows. The job goes on when you close the sidebar, and you set the most credits it may use.
+- **JSON to table:** write a list from an API answer as rows and columns.
+- **Web scraper:** read links from a column as text, Markdown, links, structured data, or product details such as title, price and picture.
+- **Price rules:** add a column with new prices, made with a normal Sheets formula.
+- **Monitors:** call an API on a schedule and send a webhook when its answer changes.
+- **Your sheet as an API:** open the ApiClay page that offers a Google Sheet as an API.
 
-- **Custom Formulas:**
-  - `=APICLAY(route, paramsJson, fieldPath)` calls any marketplace or private API via `GET /v1/api/<vendor>/<path>` with per-user `CacheService` caching.
-  - `=APICLAY_EXTRACT(url, format)` extracts public webpages to Markdown, text, JSON, semantic trees, links, or XHR JSON via `GET /v1/api/apiclay/extract`.
-  - `=APICLAY_SEARCH(query, limit)` searches the ApiClay catalog for free via `GET /v1/catalog/search`.
-  - `=APICLAY_DESCRIBE(vendor)` lists a vendor's routes, HTTP methods, route names, and credit pricing for free via `GET /v1/catalog/<vendor>`.
-  - `=APICLAY_BALANCE()` returns your live credit balance via `GET /v1/account/status`.
-  - `=APICLAY_CLIENT_APPS(appId)` lists your Client Apps or inspects one `app_...` ID via `POST /v1/mcp`.
-- **Call an API (sidebar):** Search for an API or paste its cURL command, fill in the inputs from cells, look at one answer, then insert a formula, write a list as a table, or fill up to 10,000 rows with several inputs and several result columns.
-- **Read websites (sidebar):** Read links from a box or a column as text, Markdown, links, structured data or product details (title, price, currency, picture), and add a price column with a normal Sheets formula.
-- **Native Server-Side Websets Bulk Enrichment (`/v1/websets`):** Enrich up to 10,000 selected rows via `POST /v1/websets`, poll `GET /v1/websets/<id>`, read paginated rows via `GET /v1/websets/<id>/rows`, export CSV via `/export.csv`, and pause, resume, or cancel jobs from the sidebar.
-- **Live Account Balance, Pricing & Scheduled Monitors:** Inspect live balances (`GET /v1/account/status`), proxy and browser render fees (`GET /v1/pricing/catalog`), and list, create, update, delete, or trigger monitors (`/v1/monitors`).
-- **Publish Sheet Helper:** Guides you to publish your active Google Sheet in ApiClay Publisher Studio by selecting **Excel / CSV** as the datasource and pasting your Google Sheet URL.
+## Common uses
 
-## Setup
+- Import JSON from a REST API into Google Sheets
+- Enrich a list of companies, products or places with API data
+- Collect product prices from a list of links
+- Get exchange rates, weather or news into a spreadsheet
+- Turn a cURL command into a Google Sheets formula
 
-1. Create a personal buyer API key at [apiclay.com/dashboard/keys](https://apiclay.com/dashboard/keys).
-2. Open a Google Sheet, launch **Extensions -> ApiClay -> Open ApiClay Sidebar**, and save your API key (stored in per-user `UserProperties`, never in cells).
+## Install
 
-**Shared sheets:** Google runs custom functions with the spreadsheet owner's settings. `=APICLAY(...)` and the other ApiClay formulas therefore always use the key saved by the spreadsheet **owner** and spend the owner's credits, also when another editor types the formula. Give edit access only to people who may spend your credits. The sidebar and the menu use the key of the person who opened them.
-3. Test free catalog discovery with `=APICLAY_SEARCH("weather", 5)` or `=APICLAY_BALANCE()`.
+The add-on is a Google Apps Script project, so you can add it to one sheet yourself:
 
-## Security and Privacy
+1. In your sheet, open **Extensions > Apps Script** and name the project `ApiClay`.
+2. In **Project Settings**, turn on **Show "appsscript.json" manifest file in editor**.
+3. Make files with the same names as the `.gs` and `.html` files here, and paste their content. Replace the content of `appsscript.json` too.
+4. Save, and reload the sheet.
+5. Open **Extensions > ApiClay > Open ApiClay Sidebar**. Google asks for your permission the first time.
+6. Copy an API key from [apiclay.com/dashboard/keys](https://apiclay.com/dashboard/keys) and save it in the **Setup** tab.
 
-- Minimal OAuth scopes only; `urlFetchWhitelist` restricts outbound HTTP traffic solely to `https://api.apiclay.com/`.
-- The sidebar uses DOM `textContent` updates with zero `innerHTML` sinks.
-- Read [PRIVACY.md](PRIVACY.md) and [LICENSE](LICENSE) for privacy disclosures and MIT license terms.
+To test it for free, type `=APICLAY_BALANCE()` in a cell.
 
-## Testing Locally
+## Formulas
 
-```bash
-node --test test/code.test.js test/tools.test.js
+| Formula | What it does | Cost |
+|---|---|---|
+| `=APICLAY(route, inputs, field)` | Calls an API and shows the answer, or one value of it | The price of the API |
+| `=APICLAY_EXTRACT(url, format)` | Reads a web page | From 0.0001 credits, plus proxy data |
+| `=APICLAY_SEARCH(query, limit)` | Searches for APIs | Free |
+| `=APICLAY_DESCRIBE(vendor)` | Lists the routes and prices of an API | Free |
+| `=APICLAY_BALANCE()` | Shows your credits | Free |
+| `=APICLAY_CLIENT_APPS(app_id)` | Lists your Client Apps, or shows one | Free |
+
+Inputs are written as JSON. The API in these examples is a placeholder:
+
+```text
+=APICLAY("weather/forecast", "{""city"":""London""}", "current.temp_c")
+=APICLAY("users/profile/{id}", "{""id"":""42""}", "name")
+=APICLAY_EXTRACT("https://example.com/guide", "markdown")
 ```
 
-## Publisher and Support
+If a route has a part in braces, such as `{id}`, leave it as it is and give its value as an input. The sidebar writes these formulas for you.
 
-- **Author:** ApiClay Team (`https://apiclay.com`)
-- **Support:** [hello@apiclay.com](mailto:hello@apiclay.com) | [https://apiclay.com/contact](https://apiclay.com/contact)
-- **Privacy Policy:** [PRIVACY.md](PRIVACY.md) | [https://apiclay.com/privacy](https://apiclay.com/privacy)
-- **License:** [LICENSE](LICENSE) (MIT)
+## Costs
+
+The add-on is free. API calls use the credits of your ApiClay account, and failed calls are refunded. Google can run a formula again, for example when you open the sheet. The same call within 5 minutes is answered from a cache and costs nothing. For many rows, use a bulk job instead of formulas.
+
+## Shared sheets
+
+Google runs formulas with the settings of the sheet's **owner**. So every `=APICLAY` formula uses the owner's key and credits, also when another editor typed it. Give edit access only to people who may spend your credits. The sidebar uses the key of the person who opened it.
+
+## Security
+
+- Your API key is saved in your own Google user settings. It is never written in a cell or sent back to the sidebar.
+- The add-on can open only the sheet it runs in, not your other files.
+- It can send requests only to `https://api.apiclay.com/`. This is fixed in `appsscript.json`.
+
+[PRIVACY.md](PRIVACY.md) lists the data that is sent. Please report security problems to [hello@apiclay.com](mailto:hello@apiclay.com), not in a public issue.
+
+## Working on the add-on
+
+There is no build step. The tests need Node 18 or newer and use no network:
+
+```bash
+node --test test/*.test.js
+```
+
+| File | What it holds |
+|---|---|
+| `Code.gs` | Formulas, menu, and requests to ApiClay |
+| `Tools.gs` | Server side of the sidebar tools |
+| `Sidebar.html`, `SidebarTools.html`, `Style.html` | The sidebar |
+| `ApiPicker.html` | The API search box |
+| `appsscript.json` | Google permissions and the allowed address |
+
+## Help
+
+- Questions: [hello@apiclay.com](mailto:hello@apiclay.com) or [apiclay.com/contact](https://apiclay.com/contact)
+- Bugs: [GitHub issues](https://github.com/apiclay/apiclay-google-sheets/issues)
+- All APIs: [apiclay.com/discover](https://apiclay.com/discover)
+
+## License
+
+MIT, see [LICENSE](LICENSE).

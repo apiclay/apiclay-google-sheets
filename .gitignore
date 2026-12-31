@@ -1,8 +1,7 @@
 # OS and editor artifacts
 .DS_Store
 Thumbs.db
-.vscode/*
-!.vscode/extensions.json
+.vscode/
 .idea/
 *.swp
 *.swo
@@ -10,18 +9,23 @@ Thumbs.db
 # Google Apps Script clasp local credentials and project bindings
 .clasp.json
 .clasprc.json
-!.clasp.json.example
 
 # Environment and secrets
 .env
 .env.*
-!.env.example
 *.pem
 *.key
 *.p12
 *.jks
 *.log
+credentials*.json
+client_secret*.json
+.npmrc
 
 # Node and test artifacts
 node_modules/
 coverage/
+
+# Local AI and indexing tools
+.claude/
+graft/
