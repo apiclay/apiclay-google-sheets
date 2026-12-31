@@ -136,6 +136,14 @@ function normalizeApiClayRoute(rawRoute) {
   return trimmed;
 }
 
+/**
+ * The route as it goes to ApiClay. A part like {id} stays in the address as it is written, and its
+ * value is sent as an input with that name. Google only takes the braces when they are encoded.
+ */
+function routeAddress(route) {
+  return normalizeApiClayRoute(route).replace(/\{/g, "%7B").replace(/\}/g, "%7D");
+}
+
 function validateSafeSegment(rawValue, label) {
   var val = String(rawValue === undefined || rawValue === null ? "" : rawValue).trim();
   var name = label || "segment";
@@ -934,7 +942,7 @@ function fetchApiClayRoute(route, paramsJson, options) {
   var asyncMode = opts.asyncMode === true;
   var cleanRoute = normalizeApiClayRoute(route);
   var queryString = serializeQueryParams(paramsJson);
-  var url = APICLAY_BASE_URL + "/v1/api/" + cleanRoute + (queryString ? "?" + queryString : "");
+  var url = APICLAY_BASE_URL + "/v1/api/" + routeAddress(cleanRoute) + (queryString ? "?" + queryString : "");
   var cacheKey = "route:" + url;
 
   var cached = asyncMode ? null : cacheGet(cacheKey);

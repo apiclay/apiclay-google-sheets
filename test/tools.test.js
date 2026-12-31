@@ -29,33 +29,36 @@ test("a formula reads its own row, keeps quotes and stays empty without input", 
   assert.equal(gs.buildApiClayFormula(form, "data[0].name", 2),
     '=IF(A2="","",APICLAY("acme/find","{""q"":"""&SUBSTITUTE(SUBSTITUTE(SUBSTITUTE(A2,"\\","\\\\"),"""","\\"""),CHAR(10),"\\n")&""",""limit"":""5""}","data[0].name"))');
   assert.equal(gs.buildApiClayFormula({ route: "acme/users/{id}", inputs: [input("id", { column: "C" })] }, "", 4),
-    '=IF(C4="","",APICLAY("acme/users/"&ENCODEURL(C4),""))');
-  assert.equal(gs.buildApiClayFormula({ route: "acme/users/{id}", inputs: [input("id", { value: "a b" })] }, "", 4), '=APICLAY("acme/users/a%20b","")');
+    '=IF(C4="","",APICLAY("acme/users/{id}","{""id"":"""&SUBSTITUTE(SUBSTITUTE(SUBSTITUTE(C4,"\\","\\\\"),"""","\\"""),CHAR(10),"\\n")&"""}"))');
+  assert.equal(gs.buildApiClayFormula({ route: "acme/users/{id}", inputs: [input("id", { value: "a b" })] }, "", 4), '=APICLAY("acme/users/{id}","{""id"":""a b""}")');
   assert.throws(() => gs.buildApiClayFormula({ ...form, method: "POST" }, "", 2), /only use GET/);
 });
 
 test("the formula asks before it replaces a cell and never reads its own column", () => {
-  const { gs, select, formulas } = open({ cells: SHOP() });
+  const { gs, select, formulas, grid } = open({ cells: SHOP() });
   const form = { route: "acme/find", inputs: [input("q", { column: "A" })] };
   select(2, 2);
   assert.deepEqual(plain(gs.insertApiClayFormula(form, ["a", "b"], false)), { filled: 2 });
   assert.equal(gs.insertApiClayFormula(form, ["a", "b"], true).count, 2);
   assert.match(formulas["2:3"], /,"b"\)\)$/);
+  // A formula that shows nothing now is still something to replace.
+  grid[1][1] = grid[1][2] = "";
+  assert.deepEqual(plain(gs.insertApiClayFormula(form, ["a", "b"], false)), { filled: 2 });
   select(2, 1);
   assert.throws(() => gs.insertApiClayFormula(form, [], true), /also reads/);
   select(1, 5);
   assert.throws(() => gs.insertApiClayFormula(form, [], true), /below the header/);
 });
 
-test("one answer: a POST body keeps numbers, true/false and lists, path values leave the inputs", () => {
+test("one answer: a POST body keeps numbers, true/false and lists, a value of the address goes as an input", () => {
   const { gs, calls } = open({ cells: SHOP(), answer: () => ({ body: { ok: true } }) });
   const got = gs.getOneAnswer({ route: "acme/users/{id}/orders", method: "POST", rows: "all", inputs: [
     input("id", { column: "C" }), input("price", { column: "B", type: "number" }), input("count", { value: "3", type: "integer" }),
     input("paid", { value: "false", type: "boolean" }), input("tags", { value: '["a"]', type: "array" }), input("code", { value: "007" }),
   ] });
   assert.equal(got.row, 2);
-  assert.equal(calls[0].url, "https://api.apiclay.com/v1/api/acme/users/7/orders");
-  assert.deepEqual(calls[0].body, { price: 12.5, count: 3, paid: false, tags: ["a"], code: "007" });
+  assert.equal(calls[0].url, "https://api.apiclay.com/v1/api/acme/users/%7Bid%7D/orders");
+  assert.deepEqual(calls[0].body, { id: "7", price: 12.5, count: 3, paid: false, tags: ["a"], code: "007" });
 });
 
 test("a job sends several columns with their types and writes several values in the right rows", () => {
@@ -75,8 +78,8 @@ test("a job sends several columns with their types and writes several values in 
   state.maxColumns = 3;
   gs.startApiClayRows(form, ["title", "stock"], "0,5", false);
   assert.deepEqual(plain(job.rows), [{ id: "7", q_name: "Cup", max: 2 }, { id: "9", q_name: 'Pot "big"', max: 2 }]);
-  assert.deepEqual(plain(job.mapping), [{ column: "id", target: "path", name: "id" }, { column: "q_name", target: "body", name: "q.name" }, { column: "max", target: "body", name: "max" }]);
-  assert.deepEqual(plain(job.target), { vendor: "acme", path: "find/{id}", method: "POST" });
+  assert.deepEqual(plain(job.mapping), [{ column: "id", target: "body", name: "id" }, { column: "q_name", target: "body", name: "q.name" }, { column: "max", target: "body", name: "max" }]);
+  assert.deepEqual(plain(job.target), { vendor: "acme", path: "find/%7Bid%7D", method: "POST" });
   assert.equal(job.max_cost_credits, 0.5);
   assert.deepEqual(grid[0].slice(3), ["title", "stock"]);
   assert.equal(gs.countWaitingJobs(), 1);

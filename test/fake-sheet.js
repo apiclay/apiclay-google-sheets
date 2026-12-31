@@ -23,10 +23,11 @@
       return {
         getRow: () => row, getColumn: () => column, getNumRows: () => rows,
         getValues: () => each((r, c) => get(row + r, column + c)),
+        getFormulas: () => each((r, c) => formulas[`${row + r}:${column + c}`] || ""),
         setValues: (v) => {
           if (v.length !== rows || v.some((line) => line.length !== columns)) throw new Error("Wrong number of rows or columns.");
           sheet.writes.push({ row, column, values: JSON.parse(JSON.stringify(v)) });
-          each((r, c) => set(row + r, column + c, v[r][c]));
+          each((r, c) => { set(row + r, column + c, v[r][c]); delete formulas[`${row + r}:${column + c}`]; });
         },
         setFormulas: (v) => each((r, c) => { set(row + r, column + c, v[r][c]); formulas[`${row + r}:${column + c}`] = v[r][c]; }),
       };

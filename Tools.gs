@@ -47,16 +47,6 @@ function isBlank(value) {
   return value === "" || value === null || value === undefined;
 }
 
-function countFilled(values) {
-  var filled = 0;
-  for (var r = 0; r < values.length; r++) {
-    for (var c = 0; c < values[r].length; c++) {
-      if (!isBlank(values[r][c])) filled++;
-    }
-  }
-  return filled;
-}
-
 /** Adds rows and columns at the end of the sheet when the area does not fit. */
 function makeRoom(sheet, lastRow, lastColumn) {
   if (lastRow > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), lastRow - sheet.getMaxRows());
@@ -68,6 +58,20 @@ function readArea(sheet, row, column, rows, columns) {
   var fits = Math.min(columns, sheet.getMaxColumns() - column + 1);
   var fitRows = Math.min(rows, sheet.getMaxRows() - row + 1);
   return fits > 0 && fitRows > 0 ? sheet.getRange(row, column, fitRows, fits).getValues() : [];
+}
+
+/** How many cells of an area hold something. A formula counts, also when it shows nothing now. */
+function filledIn(sheet, row, column, rows, columns) {
+  var fits = Math.min(columns, sheet.getMaxColumns() - column + 1);
+  var fitRows = Math.min(rows, sheet.getMaxRows() - row + 1);
+  if (fits < 1 || fitRows < 1) return 0;
+  var range = sheet.getRange(row, column, fitRows, fits);
+  var formulas = range.getFormulas();
+  var filled = 0;
+  range.getValues().forEach(function (line, r) {
+    line.forEach(function (value, c) { if (formulas[r][c] || !isBlank(value)) filled++; });
+  });
+  return filled;
 }
 
 function sheetByName(name) {
@@ -137,8 +141,7 @@ function readForm(form) {
       type: one.type,
       required: Boolean(one.required) || route.indexOf("{" + name + "}") !== -1,
       column: one.column ? columnNumber(one.column) : 0,
-      value: isBlank(one.value) ? "" : one.value,
-      inPath: route.indexOf("{" + name + "}") !== -1
+      value: isBlank(one.value) ? "" : one.value
     };
   });
   inputs.forEach(function (one) {
@@ -184,8 +187,7 @@ function getOneAnswer(form) {
       if (one.required) throw new Error("\"" + one.name + "\" is empty in row " + rowNumber + ".");
       return;
     }
-    if (one.inPath) call.route = call.route.replace("{" + one.name + "}", encodeURIComponent(String(raw)));
-    else values[one.name] = typedInput(raw, one.type, isBody);
+    values[one.name] = typedInput(raw, one.type, isBody);
   });
   var got = isBody ? postApiClayRoute(call.route, values) : fetchApiClayRoute(call.route, values);
   if (got.binary) throw new Error(got.data);
@@ -193,7 +195,7 @@ function getOneAnswer(form) {
 }
 
 function postApiClayRoute(route, body) {
-  var response = UrlFetchApp.fetch(APICLAY_BASE_URL + "/v1/api/" + normalizeApiClayRoute(route), {
+  var response = UrlFetchApp.fetch(APICLAY_BASE_URL + "/v1/api/" + routeAddress(route), {
     method: "post",
     contentType: "application/json",
     headers: { Authorization: "Bearer " + requireApiKey(), Accept: "application/json, text/plain;q=0.9, */*;q=0.5" },
@@ -232,8 +234,6 @@ function buildApiClayFormula(form, fieldPath, row) {
   if (call.method !== "GET") {
     throw new Error("A formula can only use GET routes. Use \"Fill many rows\" for this one.");
   }
-  var routeParts = [];
-  var rest = call.route;
   var json = [];
   var pending = "{";
   var needed = [];
@@ -243,8 +243,7 @@ function buildApiClayFormula(form, fieldPath, row) {
   }
   call.inputs.forEach(function (one) {
     if (one.column && one.required) needed.push(refOf(one) + "=\"\"");
-    if (one.inPath && !one.column) rest = rest.replace("{" + one.name + "}", encodeURIComponent(String(one.value)));
-    if (one.inPath || (!one.column && isBlank(one.value))) return;
+    if (!one.column && isBlank(one.value)) return;
     pending += (first ? "" : ",") + JSON.stringify(one.name) + ":";
     first = false;
     if (one.column) {
@@ -255,12 +254,7 @@ function buildApiClayFormula(form, fieldPath, row) {
     }
   });
   if (!first) json.push(formulaText(pending + "}"));
-  rest.split(/(\{[^{}]*\})/).forEach(function (part) {
-    if (!part) return;
-    var inPath = call.inputs.filter(function (one) { return one.inPath && one.column && "{" + one.name + "}" === part; })[0];
-    routeParts.push(inPath ? "ENCODEURL(" + refOf(inPath) + ")" : formulaText(part));
-  });
-  var args = [routeParts.join("&"), json.length ? json.join("&") : "\"\""];
+  var args = [formulaText(call.route), json.length ? json.join("&") : "\"\""];
   if (fieldPath) args.push(formulaText(fieldPath));
   var formula = "APICLAY(" + args.join(",") + ")";
   if (!needed.length) return "=" + formula;
@@ -284,7 +278,7 @@ function insertApiClayFormula(form, fieldPaths, replace) {
     }
   });
   var formulas = [paths.map(function (path) { return buildApiClayFormula(form, path, row); })];
-  var filled = countFilled(readArea(sheet, row, column, 1, paths.length));
+  var filled = filledIn(sheet, row, column, 1, paths.length);
   if (filled && !replace) return { filled: filled };
   makeRoom(sheet, row, column + paths.length - 1);
   sheet.getRange(row, column, 1, paths.length).setFormulas(formulas);
@@ -302,7 +296,7 @@ function writeApiClayTable(header, rows, replace) {
   var row = range.getRow();
   var column = range.getColumn();
   var table = [header].concat(rows).map(function (line) { return line.map(safeCell); });
-  var filled = countFilled(readArea(sheet, row, column, table.length, header.length));
+  var filled = filledIn(sheet, row, column, table.length, header.length);
   if (filled && !replace) return { filled: filled };
   makeRoom(sheet, row + table.length - 1, column + header.length - 1);
   sheet.getRange(row, column, table.length, header.length).setValues(table);
@@ -352,7 +346,7 @@ function planRows(form, fieldPaths) {
         return;
       }
       if (one.column) fromCells++;
-      var value = typedInput(raw, one.type, isBody && !one.inPath);
+      var value = typedInput(raw, one.type, isBody);
       if (value !== null && typeof value === "object") {
         throw new Error("\"" + one.name + "\" is a list or an object. A job can only send text, numbers and true/false.");
       }
@@ -382,7 +376,7 @@ function planRows(form, fieldPaths) {
     call: call, sheet: sheet, seeds: seeds, offsets: offsets, skipped: skipped, paths: paths,
     first: rows.first, count: rows.count, targetCol: targetCol,
     inputCols: call.inputs.filter(function (one) { return one.column; }).map(function (one) { return one.column; }),
-    filled: countFilled(readArea(sheet, rows.first, targetCol, rows.count, paths.length))
+    filled: filledIn(sheet, rows.first, targetCol, rows.count, paths.length)
   };
 }
 
@@ -423,8 +417,7 @@ function creditLimit(raw) {
 /** Writes names above the results when that header row is still empty. */
 function writeLabels(sheet, first, column, labels) {
   if (first !== 2) return;
-  var now = readArea(sheet, 1, column, 1, labels.length);
-  if (countFilled(now) === 0) sheet.getRange(1, column, 1, labels.length).setValues([labels.map(safeCell)]);
+  if (filledIn(sheet, 1, column, 1, labels.length) === 0) sheet.getRange(1, column, 1, labels.length).setValues([labels.map(safeCell)]);
 }
 
 function startJob(body, sheet, context, offsets) {
@@ -455,9 +448,9 @@ function startApiClayRows(form, fieldPaths, limit, replace) {
     name: ("Sheets: " + plan.call.route).slice(0, 80),
     kind: "route",
     rows: plan.seeds,
-    target: { vendor: plan.call.route.slice(0, slash), path: plan.call.route.slice(slash + 1), method: plan.call.method },
+    target: { vendor: plan.call.route.slice(0, slash), path: routeAddress(plan.call.route).slice(slash + 1), method: plan.call.method },
     mapping: plan.call.inputs.map(function (one) {
-      return { column: one.key, target: one.inPath ? "path" : isBody ? "body" : "query", name: one.name };
+      return { column: one.key, target: isBody ? "body" : "query", name: one.name };
     }),
     max_cost_credits: cap
   }, plan.sheet, {
@@ -611,7 +604,7 @@ function preparePages(links, format, linkColumn, replace) {
   var table = [["Link"].concat(labels)].concat(links.map(function (link) {
     return [link.url].concat(labels.map(function () { return ""; }));
   }));
-  var filled = countFilled(readArea(sheet, row, start, table.length, table[0].length));
+  var filled = filledIn(sheet, row, start, table.length, table[0].length);
   if (filled && !replace) return { filled: filled };
   makeRoom(sheet, row + table.length - 1, start + labels.length);
   sheet.getRange(row, start, table.length, table[0].length).setValues(table.map(function (line) { return line.map(safeCell); }));
@@ -898,11 +891,10 @@ function createSheetMonitor(form) {
   var values = {};
   call.inputs.forEach(function (one) {
     if (isBlank(one.value)) return;
-    if (one.inPath) call.route = call.route.replace("{" + one.name + "}", encodeURIComponent(String(one.value)));
-    else values[one.name] = typedInput(one.value, one.type, isBody);
+    values[one.name] = typedInput(one.value, one.type, isBody);
   });
   var slash = call.route.indexOf("/");
-  var target = { vendor: call.route.slice(0, slash), path: call.route.slice(slash + 1), method: call.method };
+  var target = { vendor: call.route.slice(0, slash), path: routeAddress(call.route).slice(slash + 1), method: call.method };
   if (Object.keys(values).length) target[isBody ? "body" : "query"] = values;
   var secret = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, "");
   var payload = {
