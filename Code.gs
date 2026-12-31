@@ -36,6 +36,8 @@ var APICLAY_CACHE_TTL_SECONDS = 300;
 var APICLAY_MAX_CACHE_VALUE_CHARS = 95000;
 var APICLAY_MAX_CELL_CHARS = 49000;
 var APICLAY_WEBSET_ROWS_PAGE = 500;
+// A job keeps the first 64 KB of an answer. The rest of its JSON is missing, so no value can be read from it.
+var APICLAY_CUT_ANSWER = "This answer is over 64 KB, so the value was cut off. Use a formula for this row (GET routes only).";
 var APICLAY_WEBSET_POLL_MAX_ATTEMPTS = 24;
 var APICLAY_WEBSET_POLL_DELAY_MS = 1500;
 
@@ -1583,9 +1585,10 @@ function writeWebsetRowsToSheet(sheet, targetCtx, detail, status, initialSkipped
           continue;
         }
         summary.processed++;
-        if (rowItem.error || rowItem.status === "failed") {
+        var cut = mode === "route" && rowItem.truncated && typeof rowItem.result === "string" && fieldPaths.some(Boolean);
+        if (rowItem.error || rowItem.status === "failed" || cut) {
           summary.failed++;
-          var rowErr = String(rowItem.error || "Row failed");
+          var rowErr = String(rowItem.error || (cut ? APICLAY_CUT_ANSWER : "Row failed"));
           if (summary.errors.length < 10) {
             summary.errors.push("Row " + (startRow + sheetRowOffset) + ": " + rowErr);
           }

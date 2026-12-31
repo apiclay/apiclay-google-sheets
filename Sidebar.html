@@ -32,6 +32,7 @@
       <h2>Buyer API Key</h2>
       <p class="hint">Stored privately in your Google user properties: other editors can never read it. ApiClay formulas in this sheet always use the spreadsheet owner's key and spend the owner's credits, whoever edits the sheet. Create a key at <a href="https://apiclay.com/dashboard/keys" target="_blank" rel="noopener noreferrer">apiclay.com/dashboard/keys</a>.</p>
       <div id="masked-key-display" class="hint"></div>
+      <div id="key-refused" class="status-box err" hidden>ApiClay does not accept this key. Save a new one below.</div>
       <div id="balance-display" class="hint"></div>
       <div id="pricing-display" class="hint"></div>
       <label for="api-key-input">ApiClay API Key</label>
@@ -235,17 +236,29 @@
         }
       }
 
+      /** A saved key can be deleted or replaced later. Only ApiClay's answer tells if it still works. */
+      function showKeyAccepted(yes) {
+        if (document.body.classList.contains("no-key")) return;
+        var badge = document.getElementById("key-badge");
+        badge.className = "badge " + (yes ? "badge-ok" : "badge-warn");
+        badge.textContent = yes ? "Key Connected" : "Key refused";
+        document.getElementById("key-refused").hidden = yes;
+        if (!yes) document.getElementById("top-balance").textContent = "";
+      }
+
       function loadAccountOverview() {
         if (typeof google === "undefined" || !google.script || !google.script.run) return;
         google.script.run
           .withSuccessHandler(function (acct) {
             var spent = acct && acct.totals && acct.totals.net_spent_30d !== undefined ? acct.totals.net_spent_30d : 0;
+            showKeyAccepted(true);
             window.ApiClayTools.showBalance(acct);
             document.getElementById("balance-display").textContent =
               "Balance: " + String(acct && acct.balance !== undefined ? acct.balance : 0) + " cr (30d net: " + String(spent) + " cr)";
           })
-          .withFailureHandler(function () {
+          .withFailureHandler(function (err) {
             document.getElementById("balance-display").textContent = "";
+            if (String(err && err.message).indexOf("ApiClay authentication failed") !== -1) showKeyAccepted(false);
           })
           .getApiClayAccountStatus("UTC", false);
 
@@ -321,6 +334,7 @@
           badge.className = "badge badge-warn";
           badge.textContent = "Key Required";
           masked.textContent = "No API key saved yet.";
+          document.getElementById("key-refused").hidden = true;
           window.ApiClayTools.connected(false);
           document.getElementById("balance-display").textContent = "";
           document.getElementById("pricing-display").textContent = "";

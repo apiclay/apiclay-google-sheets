@@ -95,6 +95,22 @@ test("a job sends several columns with their types and writes several values in 
   assert.ok(calls.every((call) => call.url.startsWith("https://api.apiclay.com/")));
 });
 
+test("an answer that the job cut off shows an error, not an empty cell", () => {
+  const { gs, grid } = open({ cells: [["Name"], ["a"], ["b"]], answer: (call) => {
+    if (call.url.endsWith("/v1/catalog/acme")) return { body: { pricing: { credits_per_call: 0.002 } } };
+    if (call.method === "POST") return { status: 201, body: { webset_id: "cut1" } };
+    if (call.url.includes("/rows")) return { body: { rows: [{ index: 0, status: "ok", truncated: true, result: '{"html":"cut of' }, { index: 1, status: "ok", result: { stats: { nodes: 5 }, name: "b" } }] } };
+    return { body: { webset: { webset_id: "cut1", status: "done" } } };
+  } });
+  const form = { route: "acme/find", rows: "all", inputs: [input("q", { column: "A" })] };
+  gs.startApiClayRows(form, ["stats.nodes", "name"], "1", false);
+  const done = gs.checkAndWriteApiClayWebset("cut1");
+  assert.deepEqual([done.wroteRows, done.failed], [2, 1]);
+  assert.match(done.errors[0], /^Row 2: This answer is over 64 KB/);
+  assert.match(grid[1][1], /^ERROR: This answer is over 64 KB/);
+  assert.deepEqual(grid[2].slice(1), [5, "b"]);
+});
+
 test("a job names the row with a missing value and refuses to write over its inputs", () => {
   const { gs } = open({ cells: [["Name", "Id"], ["Cup", 7], ["Pot", ""]] });
   const form = { route: "acme/find", rows: "all", inputs: [input("q", { column: "A" }), input("id", { column: "B" })] };

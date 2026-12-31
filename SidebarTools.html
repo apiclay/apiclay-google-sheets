@@ -220,6 +220,7 @@ window.ApiClayTools = (function () {
   /* The sheet's columns */
 
   var place = { columns: [], rows: 0, cell: "", sheet: "" };
+  var placeLoading = false;
   var columnLists = [];
 
   function columnOptions(first) {
@@ -234,14 +235,29 @@ window.ApiClayTools = (function () {
     return node;
   }
 
+  /** Reads the columns again. The lists are left alone when nothing changed, because one of them can be open. */
   async function loadPlace() {
+    var before = JSON.stringify(place.columns);
+    placeLoading = true;
     try {
       place = await server("getSheetPlace");
     } catch (_err) {
       return;
+    } finally {
+      placeLoading = false;
     }
+    if (JSON.stringify(place.columns) === before) return;
     columnLists = columnLists.filter(function (one) { return one.node.isConnected; });
-    columnLists.forEach(function (one) { setOptions(one.node, columnOptions(one.first), one.node.value); });
+    columnLists.forEach(function (one) {
+      var chosen = one.node.value;
+      setOptions(one.node, columnOptions(one.first), chosen);
+      if (one.node.value !== chosen) one.node.dispatchEvent(new Event("change"));
+    });
+  }
+
+  /** The sheet can change while the sidebar is open. */
+  function refreshPlace() {
+    if (!placeLoading && !document.body.classList.contains("no-key")) loadPlace();
   }
 
   function rowsChoice() {
@@ -711,7 +727,7 @@ window.ApiClayTools = (function () {
   function priceCard() {
     var column = columnList([["", "Choose the column with the prices"]]);
     var rows = rowsChoice();
-    var percent = text("10");
+    var percent = text("0");
     var amount = text("0");
     var rate = text("1");
     var ending = select([["", "As calculated"], ["0.99", ".99"], ["0.95", ".95"], ["0.00", ".00"]], "");
@@ -999,6 +1015,8 @@ window.ApiClayTools = (function () {
 
   function start(given) {
     hooks = given;
+    document.documentElement.addEventListener("mouseenter", refreshPlace);
+    window.addEventListener("focus", refreshPlace);
     callTab(document.getElementById("tab-call"));
     pagesOpened = pagesTab(document.getElementById("tab-pages"));
     var jobs = document.getElementById("jobs-card");
