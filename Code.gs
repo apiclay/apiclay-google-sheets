@@ -94,7 +94,7 @@ function buildHomepage() {
 }
 
 function showSidebar() {
-  var html = HtmlService.createHtmlOutputFromFile("Sidebar")
+  var html = HtmlService.createTemplateFromFile("Sidebar").evaluate()
     .setTitle("ApiClay")
     .setWidth(320);
   SpreadsheetApp.getUi().showSidebar(html);
@@ -547,6 +547,46 @@ function cachePut(rawKey, value) {
   cache.put(buildCacheKey(rawKey), value, APICLAY_CACHE_TTL_SECONDS);
 }
 
+// A formula may run for 30 seconds in all, so it waits at most this long for the same call made by another cell.
+var APICLAY_SAME_CALL_WAIT_MS = 10000;
+var APICLAY_SAME_CALL_CHECK_MS = 500;
+
+/**
+ * Many cells with the same formula are recalculated at the same moment. The first one makes the paid call,
+ * the others wait for its saved answer. Returns the saved answer, or null when this cell has to call.
+ * After null, always call finishSameCall when the call has ended.
+ */
+function waitForSameCall(rawKey) {
+  var cache = CacheService.getUserCache();
+  var lock = LockService.getUserLock();
+  if (!cache || !lock) return null;
+  var busyKey = buildCacheKey("busy:" + rawKey);
+  if (!lock.tryLock(5000)) return null;
+  try {
+    var saved = cacheGet(rawKey);
+    if (saved !== null) return saved;
+    if (cache.get(busyKey) === null) {
+      cache.put(busyKey, "1", 30);
+      return null;
+    }
+  } finally {
+    lock.releaseLock();
+  }
+  for (var waited = 0; waited < APICLAY_SAME_CALL_WAIT_MS; waited += APICLAY_SAME_CALL_CHECK_MS) {
+    Utilities.sleep(APICLAY_SAME_CALL_CHECK_MS);
+    var stillBusy = cache.get(busyKey) !== null;
+    var answer = cacheGet(rawKey);
+    if (answer !== null) return answer;
+    if (!stillBusy) return null;
+  }
+  return null;
+}
+
+function finishSameCall(rawKey) {
+  var cache = CacheService.getUserCache();
+  if (cache) cache.remove(buildCacheKey("busy:" + rawKey));
+}
+
 function serializeQueryParams(paramsJson) {
   if (paramsJson === undefined || paramsJson === null || paramsJson === "") {
     return "";
@@ -655,6 +695,14 @@ function formatForSheetCell(value) {
   return truncateCellText(JSON.stringify(value));
 }
 
+/**
+ * Google Sheets runs any written text that begins with "=" as a formula. An apostrophe in front keeps it plain
+ * text and is not shown in the cell.
+ */
+function asPlainCellText(value) {
+  return typeof value === "string" && value.charAt(0) === "=" ? "'" + value : value;
+}
+
 function truncateCellText(text) {
   if (text.length <= APICLAY_MAX_CELL_CHARS) {
     return text;
@@ -738,8 +786,14 @@ function formatApiClayHttpError(status, bodyText, isCalledApi) {
     if (ownCode === "INSUFFICIENT_BALANCE") {
       return "ApiClay credits exhausted (402). Top up at https://apiclay.com/dashboard/credits (failed calls are never charged).";
     }
-    if (ownCode === "RATE_LIMIT_REACHED") {
+    if (status === 429 && (ownCode === "RATE_LIMIT_REACHED" || ownCode === "POLICY_LIMIT_EXCEEDED")) {
       return "ApiClay rate limit reached (429): " + (detail || "retry shortly.");
+    }
+    if (status === 403 && ownCode && ownCode !== "SOURCE_UNAVAILABLE") {
+      return "ApiClay refused request (403 " + ownCode + ")" + (detail ? ": " + detail : "");
+    }
+    if (ownCode && ownCode !== "SOURCE_UNAVAILABLE") {
+      return "ApiClay HTTP " + status + " (" + ownCode + ")" + (detail ? ": " + detail : "");
     }
     if (status === 401 || status === 402 || status === 403 || status === 429) {
       return "The called API returned HTTP " + status + (detail ? ": " + detail : "") + ". This error came from the upstream API, not your ApiClay account.";
@@ -884,6 +938,11 @@ function fetchApiClayRoute(route, paramsJson, options) {
   var cacheKey = "route:" + url;
 
   var cached = asyncMode ? null : cacheGet(cacheKey);
+  var apiKey = "";
+  if (cached === null) {
+    apiKey = requireApiKey();
+    if (!asyncMode) cached = waitForSameCall(cacheKey);
+  }
   if (cached !== null) {
     try {
       return { data: JSON.parse(cached), fromCache: true };
@@ -892,7 +951,14 @@ function fetchApiClayRoute(route, paramsJson, options) {
     }
   }
 
-  var apiKey = requireApiKey();
+  try {
+    return requestApiClayRoute(url, apiKey, asyncMode, cacheKey);
+  } finally {
+    if (!asyncMode) finishSameCall(cacheKey);
+  }
+}
+
+function requestApiClayRoute(url, apiKey, asyncMode, cacheKey) {
   var reqHeaders = {
     Authorization: "Bearer " + apiKey,
     Accept: "application/json, text/plain;q=0.9, */*;q=0.5"
@@ -960,36 +1026,54 @@ function APICLAY(route, paramsJson, fieldPath) {
   return formatForSheetCell(extracted);
 }
 
-function fetchApiClayExtract(targetUrl, format, renderMode) {
+function fetchApiClayExtract(targetUrl, format, renderMode, selector, fields) {
   var cleanUrl = validateExtractUrl(targetUrl);
   var cleanFormat = validateHeaderValue(format ? String(format).trim().toLowerCase() : "markdown", "format");
   var cleanRender = validateHeaderValue(renderMode ? String(renderMode).trim().toLowerCase() : "auto", "renderMode");
 
   var proxyConfig = getEffectiveProxyConfig();
   var endpoint = APICLAY_BASE_URL + "/v1/api/apiclay/extract?url=" + encodeURIComponent(cleanUrl);
-  var cacheKey = "extract:" + cleanFormat + ":" + cleanRender + ":" + proxyCacheFingerprint(proxyConfig) + ":" + endpoint;
+  var extra = {};
+  if (selector) extra["X-ApiClay-Html-Selector"] = validateHeaderValue(selector, "CSS selector");
+  if (fields) extra["X-ApiClay-Extract"] = JSON.stringify(fields);
+  var cacheKey = "extract:" + cleanFormat + ":" + cleanRender + ":" + proxyCacheFingerprint(proxyConfig) + ":" + endpoint +
+    (selector || fields ? ":" + JSON.stringify(extra) : "");
 
   var cached = cacheGet(cacheKey);
+  var apiKey = "";
+  if (cached === null) {
+    apiKey = requireApiKey();
+    cached = waitForSameCall(cacheKey);
+  }
   if (cached !== null) {
     return { content: cached, fromCache: true };
   }
 
-  var apiKey = requireApiKey();
+  try {
+    return requestApiClayExtract(endpoint, apiKey, proxyConfig, cleanFormat, cleanRender, cacheKey, extra);
+  } finally {
+    finishSameCall(cacheKey);
+  }
+}
+
+function requestApiClayExtract(endpoint, apiKey, proxyConfig, cleanFormat, cleanRender, cacheKey, extra) {
+  var headers = {
+    Authorization: "Bearer " + apiKey,
+    "X-Proxy-Config": proxyConfig,
+    "X-ApiClay-Html": cleanFormat,
+    "X-ApiClay-Render": cleanRender
+  };
+  Object.keys(extra || {}).forEach(function (name) { headers[name] = extra[name]; });
   var response = UrlFetchApp.fetch(endpoint, {
     method: "get",
-    headers: {
-      Authorization: "Bearer " + apiKey,
-      "X-Proxy-Config": proxyConfig,
-      "X-ApiClay-Html": cleanFormat,
-      "X-ApiClay-Render": cleanRender
-    },
+    headers: headers,
     muteHttpExceptions: true
   });
 
   var status = response.getResponseCode();
   var contentType = getResponseContentType(response);
   if (status < 200 || status >= 300) {
-    throw new Error(formatApiClayHttpError(status, response.getContentText(), false));
+    throw new Error(formatApiClayHttpError(status, response.getContentText(), true));
   }
   if (!isTextContentType(contentType)) {
     return { content: formatBinaryNotice(contentType, response), fromCache: false, binary: true };
@@ -1471,14 +1555,7 @@ function controlApiClayWebset(websetId, action, bodyObj) {
 function deleteApiClayWebset(websetId) {
   var id = validateBridgeId(websetId, "websetId");
   var res = fetchApiClayJson("DELETE", "/v1/websets/" + id, null, false);
-  var saved = loadLastWebsetContext();
-  if (saved && saved.websetId === id) {
-    try {
-      PropertiesService.getUserProperties().deleteProperty(APICLAY_PROP_LAST_WEBSET);
-    } catch (e) {
-      // Non-fatal
-    }
-  }
+  forgetWebsetContext(id);
   return res;
 }
 
@@ -1521,10 +1598,29 @@ function decodeRowIndexSpans(spansOrIndices) {
 }
 
 function saveLastWebsetContext(ctx) {
+  var props = PropertiesService.getUserProperties();
   try {
-    PropertiesService.getUserProperties().setProperty(APICLAY_PROP_LAST_WEBSET, JSON.stringify(ctx));
+    props.setProperty(APICLAY_PROP_LAST_WEBSET, JSON.stringify(ctx));
   } catch (e) {
     // Non-fatal if properties quota is tight
+  }
+  try {
+    var ids = rememberedJobIds().filter(function (id) { return id !== ctx.websetId; });
+    ids.push(ctx.websetId);
+    while (ids.length > APICLAY_MAX_REMEMBERED_JOBS) props.deleteProperty(APICLAY_JOB_PREFIX + ids.shift());
+    props.setProperty(APICLAY_JOB_PREFIX + ctx.websetId, JSON.stringify(ctx));
+    props.setProperty(APICLAY_JOB_PREFIX + "LIST", JSON.stringify(ids));
+  } catch (e) {
+    // The last job is still remembered above.
+  }
+}
+
+/** Jobs of which the place in the sheet is remembered, oldest first. */
+function rememberedJobIds() {
+  try {
+    return JSON.parse(PropertiesService.getUserProperties().getProperty(APICLAY_JOB_PREFIX + "LIST") || "[]");
+  } catch (e) {
+    return [];
   }
 }
 
@@ -1537,24 +1633,43 @@ function loadLastWebsetContext() {
   }
 }
 
+function loadWebsetContext(websetId) {
+  var last = loadLastWebsetContext();
+  if (last && last.websetId === websetId) return last;
+  try {
+    var raw = PropertiesService.getUserProperties().getProperty(APICLAY_JOB_PREFIX + websetId);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function forgetWebsetContext(websetId) {
+  try {
+    var props = PropertiesService.getUserProperties();
+    var last = loadLastWebsetContext();
+    if (last && last.websetId === websetId) props.deleteProperty(APICLAY_PROP_LAST_WEBSET);
+    props.deleteProperty(APICLAY_JOB_PREFIX + websetId);
+    props.setProperty(APICLAY_JOB_PREFIX + "LIST", JSON.stringify(rememberedJobIds().filter(function (id) { return id !== websetId; })));
+  } catch (e) {
+    // Non-fatal
+  }
+}
+
 function writeWebsetRowsToSheet(sheet, targetCtx, detail, status, initialSkipped, maxPages) {
   var numRows = targetCtx.numRows;
   var startRow = targetCtx.startRow;
   var targetCol = targetCtx.targetCol;
   var sheetRowIndices = decodeRowIndexSpans(targetCtx.sheetRowSpans || targetCtx.sheetRowIndices);
   var mode = targetCtx.mode === "extract" ? "extract" : "route";
-  var fieldPath = targetCtx.fieldPath || "";
+  // Each path fills one column.
+  var fieldPaths = targetCtx.fieldPaths && targetCtx.fieldPaths.length ? targetCtx.fieldPaths : [targetCtx.fieldPath || ""];
   var websetId = targetCtx.websetId;
   var pageLimit = parseInt(maxPages, 10);
   if (isNaN(pageLimit) || pageLimit < 1) pageLimit = APICLAY_WEBSET_MAX_ROW_PAGES;
 
-  var targetRange = sheet.getRange(startRow, targetCol, numRows, 1);
-  var existingVals = targetRange.getValues();
-  var outputValues = [];
-  for (var init = 0; init < numRows; init++) {
-    var existingCell = existingVals && existingVals[init] && existingVals[init].length > 0 ? existingVals[init][0] : "";
-    outputValues.push([existingCell]);
-  }
+  // Only finished rows are written. Every other cell of the column, and any formula in it, stays as it is.
+  var finishedValues = Object.create(null);
 
   var counts = detail && detail.counts && typeof detail.counts === "object" ? detail.counts : null;
   var baseSkipped = Number(initialSkipped) || 0;
@@ -1592,7 +1707,6 @@ function writeWebsetRowsToSheet(sheet, targetCtx, detail, status, initialSkipped
     var seenIndices = Object.create(null);
     var seenCount = 0;
     var pageCount = 0;
-    var anyWritten = false;
 
     while (pageCount < pageLimit && (totalExpected === 0 || seenCount < totalExpected)) {
       if (seenOffsets[String(nextOffset)]) break;
@@ -1625,19 +1739,14 @@ function writeWebsetRowsToSheet(sheet, targetCtx, detail, status, initialSkipped
           if (summary.errors.length < 10) {
             summary.errors.push("Row " + (startRow + sheetRowOffset) + ": " + rowErr);
           }
-          outputValues[sheetRowOffset] = ["ERROR: " + rowErr];
+          finishedValues[sheetRowOffset] = fieldPaths.map(function (_path, i) { return i ? "" : "ERROR: " + rowErr; });
           summary.wroteRows++;
-          anyWritten = true;
         } else {
-          var extracted = mode === "route" ? extractFieldPath(rowItem.result, fieldPath) : rowItem.result;
-          var formatted = formatForSheetCell(extracted);
-          if (Array.isArray(formatted)) {
-            formatted = truncateCellText(JSON.stringify(extracted));
-          }
           summary.succeeded++;
-          outputValues[sheetRowOffset] = [formatted];
+          finishedValues[sheetRowOffset] = fieldPaths.map(function (path) {
+            return resultCell(mode === "route" ? extractFieldPath(rowItem.result, path) : rowItem.result, Boolean(targetCtx.fieldPaths));
+          });
           summary.wroteRows++;
-          anyWritten = true;
         }
       }
       if (page.next_offset !== undefined && page.next_offset !== null) {
@@ -1651,32 +1760,60 @@ function writeWebsetRowsToSheet(sheet, targetCtx, detail, status, initialSkipped
         nextOffset += rowsList.length;
       }
     }
-    if (anyWritten) {
-      targetRange.setValues(outputValues);
+    var rowOffset = 0;
+    while (rowOffset < numRows) {
+      var block = [];
+      while (rowOffset + block.length < numRows && finishedValues[rowOffset + block.length] !== undefined) {
+        block.push(finishedValues[rowOffset + block.length]);
+      }
+      if (block.length > 0) {
+        sheet.getRange(startRow + rowOffset, targetCol, block.length, fieldPaths.length).setValues(block);
+      }
+      rowOffset += block.length + 1;
     }
   }
 
   return summary;
 }
 
-function checkAndWriteApiClayWebset(websetId) {
+/** One result as one cell. Jobs of the new forms also write +, - and @ as text. */
+function resultCell(value, strict) {
+  var formatted = formatForSheetCell(value);
+  if (Array.isArray(formatted)) formatted = truncateCellText(JSON.stringify(value));
+  return strict ? safeCell(formatted) : asPlainCellText(formatted);
+}
+
+/**
+ * Writes the finished rows of a job to the place that was chosen for it. When the input cells are not the same any
+ * more, such as after sorting, nothing is written unless "force" is true.
+ */
+function checkAndWriteApiClayWebset(websetId, force) {
   var id = validateBridgeId(websetId, "websetId");
   var polled = getApiClayWebsetStatus(id);
   var detail = polled.webset || polled;
   var status = String(detail.status || "running");
-  var saved = loadLastWebsetContext();
-  if (saved && saved.websetId === id && saved.spreadsheetId && saved.sheetName) {
+  var saved = loadWebsetContext(id);
+  var moved = false;
+  if (saved && saved.spreadsheetId && saved.sheetName) {
     var ss = typeof SpreadsheetApp.getActiveSpreadsheet === "function" ? SpreadsheetApp.getActiveSpreadsheet() : null;
     var activeSpreadsheetId = ss && typeof ss.getId === "function" ? String(ss.getId() || "") : "";
     if (activeSpreadsheetId && activeSpreadsheetId === String(saved.spreadsheetId)) {
       var targetSheet = typeof ss.getSheetByName === "function" ? ss.getSheetByName(saved.sheetName) : null;
-      if (targetSheet) {
-        return writeWebsetRowsToSheet(targetSheet, saved, detail, status, saved.initialSkipped || 0);
+      moved = Boolean(targetSheet && saved.mark) && force !== true &&
+        rowsMark(targetSheet, saved.startRow, saved.numRows, saved.inputCols) !== saved.mark;
+      if (targetSheet && !moved) {
+        var written = writeWebsetRowsToSheet(targetSheet, saved, detail, status, saved.initialSkipped || 0);
+        if (saved.mark && (status === "done" || status === "failed" || status === "cancelled")) {
+          saved.written = true;
+          saveLastWebsetContext(saved);
+        }
+        return written;
       }
     }
   }
   var counts = detail.counts || {};
   return {
+    moved: moved,
     websetId: id,
     status: status,
     processed: Number(counts.done || 0),

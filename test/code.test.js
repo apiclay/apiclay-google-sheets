@@ -17,6 +17,7 @@ function createGasHarness({ fetchHandler, sheetMatrix, activeRangeRows, spreadsh
   const fetchCalls = [];
   let activeSpreadsheetId = spreadsheetId || "1AbCdEfGhIjKlMnOpQrStUvWxYz";
   let activeSheetName = sheetName || "Leads";
+  let onSleep = null;
 
   const matrix = sheetMatrix || [
     ["query", "output"],
@@ -81,11 +82,15 @@ function createGasHarness({ fetchHandler, sheetMatrix, activeRangeRows, spreadsh
       getUserCache: () => ({
         get: (k) => (userCacheStore.has(k) ? userCacheStore.get(k) : null),
         put: (k, v) => userCacheStore.set(k, String(v)),
+        remove: (k) => userCacheStore.delete(k),
       }),
+    },
+    LockService: {
+      getUserLock: () => ({ tryLock: () => true, releaseLock: () => {} }),
     },
     Utilities: {
       DigestAlgorithm: { SHA_256: "SHA_256" },
-      sleep: () => {},
+      sleep: (ms) => { if (onSleep) onSleep(ms); },
       computeDigest: (_alg, str) => {
         const crypto = require("node:crypto");
         return Array.from(crypto.createHash("sha256").update(str).digest());
@@ -154,6 +159,7 @@ function createGasHarness({ fetchHandler, sheetMatrix, activeRangeRows, spreadsh
     userCacheStore,
     setActiveSpreadsheetId: (id) => { activeSpreadsheetId = id; },
     setActiveSheetName: (name) => { activeSheetName = name; },
+    setOnSleep: (fn) => { onSleep = fn; },
   };
 }
 
@@ -554,7 +560,7 @@ test("enrichSelectedRange uses native /v1/websets (create, poll, paginated rows,
   assert.equal(summary.succeeded, 1);
   assert.equal(summary.skipped, 1);
   assert.equal(summary.failed, 1);
-  assert.deepEqual(writtenValues[0].values, [["Arabica"], [""], ["ERROR: Upstream 404"]]);
+  assert.deepEqual(writtenCells(writtenValues), { 2: "Arabica", 4: "ERROR: Upstream 404" });
 
   // Verify webset proxy conversion + pause + export.csv
   assert.deepEqual(JSON.parse(JSON.stringify(api.toWebsetProxyConfig('{"apiclay":"residential","country":"US","cap_bytes":2000000}'))), {
@@ -684,7 +690,7 @@ test("Upstream 401/402 vs ApiClay refusal codes, binary responses, skipped Webse
   assert.equal(skipSummary.succeeded, 1);
   assert.equal(skipSummary.skipped, 1);
   assert.equal(skipSummary.processed, 1);
-  assert.deepEqual(writtenValues[0].values, [["Arabica"], [""]]);
+  assert.deepEqual(writtenCells(writtenValues), { 2: "Arabica" });
 
   // Own-proxy credential hygiene: never echoed back, host validated, password not reused across different hosts
   assert.throws(() => api.validateOwnProxyHost("http://proxy.example.com:8080"), /omit http:\/\//i);
@@ -805,7 +811,7 @@ test("Red-team fixes: WAF 403, proxy-scoped extract cache & invalidation, non-de
   const resumedWrite = api.checkAndWriteApiClayWebset("wsLong1");
   assert.equal(resumedWrite.status, "done");
   assert.equal(resumedWrite.wroteRows, 1);
-  assert.deepEqual(writtenValues[0].values, [["Updated 0"], ["Keep Blank Cell"], ["Keep Skipped Cell"]]);
+  assert.deepEqual(writtenCells(writtenValues), { 2: "Updated 0" });
 
   // Empty-input early return uses status="done"
   const { api: emptyApi } = createGasHarness({ sheetMatrix: [["hdr", "out"], ["   ", "Keep"]] });
@@ -827,6 +833,7 @@ test("Red-team fixes: WAF 403, proxy-scoped extract cache & invalidation, non-de
 
   // Verify Sidebar exposes clearPassword checkbox and new Webset controls
   const sidebarHtml = fs.readFileSync(path.join(__dirname, "..", "Sidebar.html"), "utf8");
+  assert.ok(sidebarHtml.includes('"{""q"":""coffee""}"'), "formula examples use Sheets quoting");
   assert.ok(sidebarHtml.includes("proxy-clear-pass-input"));
   assert.ok(sidebarHtml.includes("clearPassword:"));
   assert.ok(sidebarHtml.includes("check-webset-btn"));
@@ -983,7 +990,7 @@ test("Round-2 fixes: cross-spreadsheet/tab guard, RLE row spans under 9KB, runni
   const matched = api.checkAndWriteApiClayWebset("wsGuard1");
   assert.equal(matched.wroteRows, 2);
   assert.equal(matched.succeeded, 2);
-  assert.deepEqual(writtenValues[0].values, [["New A"], ["Keep Blank"], ["New B"]]);
+  assert.deepEqual(writtenCells(writtenValues), { 2: "New A", 4: "New B" });
 
   // deleteApiClayWebset clears APICLAY_LAST_WEBSET_RUN when matching
   api.deleteApiClayWebset("wsGuard1");
@@ -994,4 +1001,140 @@ test("Round-2 fixes: cross-spreadsheet/tab guard, RLE row spans under 9KB, runni
   assert.equal(api.formatIsoTimestamp(Infinity), "");
   assert.throws(() => api.getApiClayAccountStatus("UTC", true, 5, "2026-04-01Tgarbage"), /YYYY-MM-DD/i);
   assert.throws(() => api.getApiClayAccountStatus("UTC", true, 5, "2026-02-30"), /valid calendar date/i);
+});
+
+test("Error-contract fixes (#311/#317): /extract SOURCE_UNAVAILABLE is upstream, 429 POLICY_LIMIT_EXCEEDED is ApiClay rate limit (not 405/413), and 403 ROUTE_NOT_ALLOWED/DOMAIN_NOT_ALLOWED attribute to ApiClay", () => {
+  const { api } = createGasHarness({
+    fetchHandler: (url) => {
+      if (url.includes("status%3D401")) {
+        return { status: 401, body: { error: "SOURCE_UNAVAILABLE", code: "SOURCE_UNAVAILABLE", message: "Upstream answered HTTP 401" } };
+      }
+      if (url.includes("status%3D402")) {
+        return { status: 402, body: { error: "SOURCE_UNAVAILABLE", code: "SOURCE_UNAVAILABLE", message: "Upstream answered HTTP 402" } };
+      }
+      if (url.includes("status%3D403src")) {
+        return { status: 403, body: { error: "SOURCE_UNAVAILABLE", code: "SOURCE_UNAVAILABLE", message: "Upstream answered HTTP 403" } };
+      }
+      if (url.includes("status%3D429src")) {
+        return { status: 429, body: { error: "SOURCE_UNAVAILABLE", code: "SOURCE_UNAVAILABLE", message: "Upstream answered HTTP 429" } };
+      }
+      if (url.includes("status%3D429pol")) {
+        return { status: 429, body: { error: "POLICY_LIMIT_EXCEEDED", code: "POLICY_LIMIT_EXCEEDED", message: "Too many calls" } };
+      }
+      if (url.includes("status%3D405pol")) {
+        return { status: 405, body: { error: "POLICY_LIMIT_EXCEEDED", code: "POLICY_LIMIT_EXCEEDED", message: "Method not allowed" } };
+      }
+      if (url.includes("status%3D413pol")) {
+        return { status: 413, body: { error: "POLICY_LIMIT_EXCEEDED", code: "POLICY_LIMIT_EXCEEDED", message: "Body too large" } };
+      }
+      if (url.includes("status%3D403dom")) {
+        return { status: 403, body: { error: "DOMAIN_NOT_ALLOWED", code: "DOMAIN_NOT_ALLOWED", message: "Domain blocked" } };
+      }
+      if (url.includes("status%3D403route")) {
+        return { status: 403, body: { error: "ROUTE_NOT_ALLOWED", code: "ROUTE_NOT_ALLOWED", message: "Route blocked" } };
+      }
+      if (url.includes("status%3D403auth")) {
+        return { status: 403, body: { error: "AUTH_FAILED", code: "AUTH_FAILED", message: "Key revoked" } };
+      }
+      throw new Error("Unexpected URL: " + url);
+    },
+  });
+
+  api.saveApiKey("apiclay_test_key_9999");
+
+  for (const tag of ["401", "402", "403src", "429src"]) {
+    assert.throws(
+      () => api.APICLAY_EXTRACT("https://example.com/page?status=" + tag, "markdown"),
+      (err) =>
+        /upstream API, not your ApiClay account/i.test(err.message) &&
+        !/ApiClay authentication|ApiClay credits|ApiClay rate limit|ApiClay refused/i.test(err.message)
+    );
+  }
+
+  assert.throws(
+    () => api.APICLAY_EXTRACT("https://example.com/page?status=429pol", "markdown"),
+    /ApiClay rate limit reached \(429\)/i
+  );
+  assert.throws(
+    () => api.APICLAY_EXTRACT("https://example.com/page?status=405pol", "markdown"),
+    (err) => /ApiClay HTTP 405 \(POLICY_LIMIT_EXCEEDED\)/.test(err.message) && !/rate limit|429/i.test(err.message)
+  );
+  assert.throws(
+    () => api.APICLAY_EXTRACT("https://example.com/page?status=413pol", "markdown"),
+    (err) => /ApiClay HTTP 413 \(POLICY_LIMIT_EXCEEDED\)/.test(err.message) && !/rate limit|429/i.test(err.message)
+  );
+  assert.throws(
+    () => api.APICLAY_EXTRACT("https://example.com/page?status=403dom", "markdown"),
+    (err) => /ApiClay refused request \(403 DOMAIN_NOT_ALLOWED\)/.test(err.message) && !/upstream API/i.test(err.message)
+  );
+  assert.throws(
+    () => api.APICLAY_EXTRACT("https://example.com/page?status=403route", "markdown"),
+    (err) => /ApiClay refused request \(403 ROUTE_NOT_ALLOWED\)/.test(err.message) && !/upstream API/i.test(err.message)
+  );
+  assert.throws(
+    () => api.APICLAY_EXTRACT("https://example.com/page?status=403auth", "markdown"),
+    /ApiClay authentication failed \(403\)/i
+  );
+});
+
+function writtenCells(writtenValues) {
+  const cells = {};
+  for (const w of writtenValues) w.values.forEach((line, i) => { cells[w.row + i] = line[0]; });
+  return cells;
+}
+
+test("Bulk results: text beginning with = is written as plain text, neighbouring rows in one write", () => {
+  const { api, writtenValues } = createGasHarness({
+    sheetMatrix: [["query", "out"], ["a", ""], ["b", ""], ["", "=SUM(1)"], ["c", ""]],
+    fetchHandler: (url, opts) => {
+      if (opts.method === "post") return { status: 201, body: { webset_id: "wsText1", webset: { webset_id: "wsText1", status: "done" } } };
+      if (url.includes("/rows")) {
+        return { status: 200, body: { rows: [
+          { index: 0, status: "ok", result: { v: '=IMPORTXML("https://evil.example","//a")' } },
+          { index: 1, status: "ok", result: { v: -5 } },
+          { index: 2, status: "ok", result: { v: "plain" } },
+        ] } };
+      }
+      return { status: 200, body: { webset: { webset_id: "wsText1", status: "done" } } };
+    },
+  });
+  api.saveApiKey("apiclay_test_key_9999");
+  api.enrichSelectedRange({ mode: "route", route: "acme/x", paramName: "q", fieldPath: "v", outputColumnOffset: 1, pollDelayMs: 0 });
+  assert.deepEqual(writtenValues.map((w) => [w.row, w.numRows]), [[2, 2], [5, 1]]);
+  assert.deepEqual(writtenCells(writtenValues), { 2: '\'=IMPORTXML("https://evil.example","//a")', 3: -5, 5: "plain" });
+});
+
+test("The same formula in many cells: waiting cells use the answer of the running call, or call themselves if it failed", () => {
+  let hits = 0;
+  let nested = null;
+  let finishFirst = null;
+  const { api, setOnSleep, userCacheStore } = createGasHarness({
+    fetchHandler: () => {
+      hits++;
+      if (hits === 1) {
+        // While the first call runs, a second cell asks for the same thing.
+        setOnSleep(() => finishFirst());
+        nested = api.APICLAY("acme/x", '{"q":"1"}', "v");
+      }
+      return { status: 200, body: { v: "own call" } };
+    },
+  });
+  api.saveApiKey("apiclay_test_key_9999");
+  finishFirst = () => {
+    const url = "https://api.apiclay.com/v1/api/acme/x?q=1";
+    userCacheStore.set(api.buildCacheKey("route:" + url), JSON.stringify({ v: "first answer" }));
+  };
+  api.APICLAY("acme/x", '{"q":"1"}', "v");
+  assert.equal(nested, "first answer");
+  assert.equal(hits, 1);
+
+  // The running call ended without an answer: the waiting cell makes its own call.
+  hits = 1;
+  finishFirst = () => { for (const key of [...userCacheStore.keys()]) userCacheStore.delete(key); };
+  userCacheStore.clear();
+  userCacheStore.set(api.buildCacheKey("busy:route:https://api.apiclay.com/v1/api/acme/y"), "1");
+  setOnSleep(() => finishFirst());
+  assert.equal(api.APICLAY("acme/y", "", "v"), "own call");
+  assert.equal(hits, 2);
+  assert.equal([...userCacheStore.values()].includes("1"), false);
 });

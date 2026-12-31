@@ -4,143 +4,33 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ApiClay for Google Sheets</title>
-  <style>
-    * { box-sizing: border-box; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 13px;
-      color: #1f2937;
-      background: #f9fafb;
-      margin: 0;
-      padding: 12px;
-      line-height: 1.45;
-    }
-    .header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 10px;
-    }
-    .header h1 { font-size: 16px; margin: 0; color: #111827; }
-    .badge {
-      display: inline-block;
-      padding: 2px 8px;
-      border-radius: 999px;
-      font-size: 11px;
-      font-weight: 600;
-    }
-    .badge-ok { background: #d1fae5; color: #065f46; }
-    .badge-warn { background: #fef3c7; color: #92400e; }
-    .tabs {
-      display: flex;
-      gap: 3px;
-      margin-bottom: 12px;
-      border-bottom: 1px solid #e5e7eb;
-    }
-    .tab-btn {
-      flex: 1;
-      background: none;
-      border: none;
-      border-bottom: 2px solid transparent;
-      padding: 7px 2px;
-      font-size: 11px;
-      font-weight: 600;
-      color: #6b7280;
-      cursor: pointer;
-    }
-    .tab-btn.active { color: #1d4ed8; border-bottom-color: #1d4ed8; }
-    .panel { display: none; }
-    .panel.active { display: block; }
-    .card {
-      background: #ffffff;
-      border: 1px solid #e5e7eb;
-      border-radius: 8px;
-      padding: 12px;
-      margin-bottom: 12px;
-    }
-    .card h2 { font-size: 13px; margin: 0 0 8px 0; color: #111827; }
-    label { display: block; font-size: 12px; font-weight: 600; margin: 8px 0 4px 0; color: #374151; }
-    input[type="text"], input[type="password"], input[type="number"], select, textarea {
-      width: 100%;
-      padding: 7px 8px;
-      border: 1px solid #d1d5db;
-      border-radius: 6px;
-      font-size: 12px;
-      font-family: inherit;
-    }
-    textarea { min-height: 60px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-    .btn-row { display: flex; gap: 6px; margin-top: 10px; }
-    button.primary {
-      flex: 1;
-      background: #1d4ed8;
-      color: #ffffff;
-      border: none;
-      border-radius: 6px;
-      padding: 8px 10px;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    button.primary:disabled { opacity: 0.6; cursor: not-allowed; }
-    button.secondary {
-      background: #f3f4f6;
-      color: #1f2937;
-      border: 1px solid #d1d5db;
-      border-radius: 6px;
-      padding: 6px 8px;
-      font-size: 11px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .status-box {
-      margin-top: 8px;
-      padding: 8px;
-      border-radius: 6px;
-      font-size: 12px;
-      display: none;
-      word-break: break-word;
-    }
-    .status-box.ok { display: block; background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
-    .status-box.err { display: block; background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
-    .hint { font-size: 11px; color: #6b7280; margin-top: 4px; }
-    code {
-      background: #f3f4f6;
-      padding: 1px 4px;
-      border-radius: 4px;
-      font-size: 11px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    }
-    ul.steps { padding-left: 16px; margin: 6px 0; }
-    ul.steps li { margin-bottom: 6px; font-size: 12px; }
-    .app-item {
-      border: 1px solid #e5e7eb;
-      border-radius: 6px;
-      padding: 8px;
-      margin-top: 8px;
-      background: #f9fafb;
-    }
-    .app-title { font-weight: 600; font-size: 12px; color: #111827; }
-    a { color: #1d4ed8; }
-  </style>
+  <?!= include("Style") ?>
 </head>
 <body>
   <div class="header">
-    <h1>ApiClay</h1>
+    <div>
+      <h1>ApiClay</h1>
+    </div>
     <span id="key-badge" class="badge badge-warn">Checking...</span>
+    <button id="refresh-balance-btn" type="button" class="secondary" hidden>Refresh</button>
+    <div id="top-balance" aria-live="polite"></div>
+  </div>
+  <div id="waiting-jobs" class="status-box ok notice" hidden></div>
+
+  <div class="tabs" role="tablist" aria-label="ApiClay tools">
+    <button type="button" role="tab" id="tab-btn-settings" class="tab-btn active" data-tab="settings" aria-controls="tab-settings" aria-selected="true">Setup</button>
+    <button type="button" role="tab" id="tab-btn-call" class="tab-btn" data-tab="call" aria-controls="tab-call" aria-selected="false" tabindex="-1">Call an API</button>
+    <button type="button" role="tab" id="tab-btn-pages" class="tab-btn" data-tab="pages" aria-controls="tab-pages" aria-selected="false" tabindex="-1">Read websites</button>
+    <button type="button" role="tab" id="tab-btn-enrich" class="tab-btn" data-tab="enrich" aria-controls="tab-enrich" aria-selected="false" tabindex="-1">Websets</button>
+    <button type="button" role="tab" id="tab-btn-monitors" class="tab-btn" data-tab="monitors" aria-controls="tab-monitors" aria-selected="false" tabindex="-1">Monitors</button>
+    <button type="button" role="tab" id="tab-btn-apps" class="tab-btn" data-tab="apps" aria-controls="tab-apps" aria-selected="false" tabindex="-1">Apps</button>
+    <button type="button" role="tab" id="tab-btn-publish" class="tab-btn" data-tab="publish" aria-controls="tab-publish" aria-selected="false" tabindex="-1">Publish</button>
   </div>
 
-  <div class="tabs" role="tablist">
-    <button type="button" class="tab-btn active" data-tab="settings">Setup</button>
-    <button type="button" class="tab-btn" data-tab="enrich">Websets</button>
-    <button type="button" class="tab-btn" data-tab="monitors">Monitors</button>
-    <button type="button" class="tab-btn" data-tab="apps">Apps</button>
-    <button type="button" class="tab-btn" data-tab="publish">Publish</button>
-  </div>
-
-  <section id="tab-settings" class="panel active">
+  <section id="tab-settings" role="tabpanel" aria-labelledby="tab-btn-settings" class="panel active">
     <div class="card">
       <h2>Buyer API Key</h2>
-      <p class="hint">Stored privately in your Google user properties (never shared with collaborators). Create a key at <a href="https://apiclay.com/dashboard/keys" target="_blank" rel="noopener noreferrer">apiclay.com/dashboard/keys</a>.</p>
+      <p class="hint">Stored privately in your Google user properties: other editors can never read it. ApiClay formulas in this sheet always use the spreadsheet owner's key and spend the owner's credits, whoever edits the sheet. Create a key at <a href="https://apiclay.com/dashboard/keys" target="_blank" rel="noopener noreferrer">apiclay.com/dashboard/keys</a>.</p>
       <div id="masked-key-display" class="hint"></div>
       <div id="balance-display" class="hint"></div>
       <div id="pricing-display" class="hint"></div>
@@ -195,7 +85,7 @@
     <div class="card">
       <h2>Formulas</h2>
       <p class="hint">Google Sheets custom functions time out after 30 seconds. Use Bulk Enrichment for slow calls or multi-row jobs.</p>
-      <div class="hint"><code>=APICLAY("vendor/route", "{\"q\":\"coffee\"}", "data.name")</code></div>
+      <div class="hint"><code>=APICLAY("vendor/route", "{""q"":""coffee""}", "data.name")</code></div>
       <div class="hint" style="margin-top:6px;"><code>=APICLAY_EXTRACT(A2, "markdown")</code></div>
       <div class="hint" style="margin-top:6px;"><code>=APICLAY_SEARCH("weather", 10)</code></div>
       <div class="hint" style="margin-top:6px;"><code>=APICLAY_DESCRIBE("vendor")</code></div>
@@ -204,9 +94,13 @@
     </div>
   </section>
 
-  <section id="tab-enrich" class="panel">
-    <div class="card">
-      <h2>Bulk Enrichment (Websets)</h2>
+  <section id="tab-call" role="tabpanel" aria-labelledby="tab-btn-call" class="panel"></section>
+  <section id="tab-pages" role="tabpanel" aria-labelledby="tab-btn-pages" class="panel"></section>
+
+  <section id="tab-enrich" role="tabpanel" aria-labelledby="tab-btn-enrich" class="panel">
+    <div id="jobs-card" class="card"></div>
+    <details class="card fold">
+      <summary>Bulk Enrichment by hand</summary>
       <p class="hint">Runs your selected column as a background ApiClay Webset job (up to 10,000 rows, optional credit cap). Uses credits.</p>
 
       <label for="enrich-mode">Action</label>
@@ -217,7 +111,7 @@
 
       <div id="route-fields">
         <label for="enrich-route">Route (vendor/path)</label>
-        <input id="enrich-route" type="text" placeholder="vendor/search">
+        <input id="enrich-route" type="text" placeholder="Type to search, or vendor/search">
 
         <label for="enrich-param">Input Parameter Name</label>
         <input id="enrich-param" type="text" placeholder="q">
@@ -265,10 +159,10 @@
         <button id="delete-webset-btn" type="button" class="secondary">Delete Webset</button>
       </div>
       <div id="enrich-status" class="status-box" role="status"></div>
-    </div>
+    </details>
   </section>
 
-  <section id="tab-monitors" class="panel">
+  <section id="tab-monitors" role="tabpanel" aria-labelledby="tab-btn-monitors" class="panel">
     <div class="card">
       <h2>Scheduled Monitors</h2>
       <p class="hint">List, pause/resume, or run your ApiClay Scheduled Monitors directly from Sheets. Running a monitor uses credits.</p>
@@ -278,9 +172,10 @@
       <div id="monitors-status" class="status-box" role="status"></div>
       <div id="monitors-list"></div>
     </div>
+    <div id="new-monitor"></div>
   </section>
 
-  <section id="tab-apps" class="panel">
+  <section id="tab-apps" role="tabpanel" aria-labelledby="tab-btn-apps" class="panel">
     <div class="card">
       <h2>Client Apps</h2>
       <p class="hint">List or pause/resume public <code>app_...</code> Client Apps for websites and mobile apps. Free.</p>
@@ -290,9 +185,10 @@
       <div id="apps-status" class="status-box" role="status"></div>
       <div id="apps-list"></div>
     </div>
+    <div id="new-app"></div>
   </section>
 
-  <section id="tab-publish" class="panel">
+  <section id="tab-publish" role="tabpanel" aria-labelledby="tab-btn-publish" class="panel">
     <div class="card">
       <h2>Publish This Sheet as an ApiClay API</h2>
       <p class="hint">Turn this live Google Sheet into a metered REST + MCP endpoint via Excel / CSV import in Publisher Studio.</p>
@@ -306,9 +202,13 @@
     </div>
   </section>
 
+  <?!= include("ApiPicker") ?>
+  <?!= include("SidebarTools") ?>
   <script>
     (function () {
       "use strict";
+      // Every button that calls the server shows a loading sign and cannot be pressed twice.
+      var google = window.ApiClayTools.watched;
       var activeWebsetId = "";
 
       function setActiveWebsetId(id) {
@@ -340,6 +240,7 @@
         google.script.run
           .withSuccessHandler(function (acct) {
             var spent = acct && acct.totals && acct.totals.net_spent_30d !== undefined ? acct.totals.net_spent_30d : 0;
+            window.ApiClayTools.showBalance(acct);
             document.getElementById("balance-display").textContent =
               "Balance: " + String(acct && acct.balance !== undefined ? acct.balance : 0) + " cr (30d net: " + String(spent) + " cr)";
           })
@@ -414,11 +315,13 @@
           badge.className = "badge badge-ok";
           badge.textContent = "Key Connected";
           masked.textContent = "Active key: " + status.maskedKey;
+          window.ApiClayTools.connected(true);
           loadAccountOverview();
         } else {
           badge.className = "badge badge-warn";
           badge.textContent = "Key Required";
           masked.textContent = "No API key saved yet.";
+          window.ApiClayTools.connected(false);
           document.getElementById("balance-display").textContent = "";
           document.getElementById("pricing-display").textContent = "";
         }
@@ -432,7 +335,7 @@
         clearChildren(listEl);
         var items = (data && Array.isArray(data.monitors)) ? data.monitors : [];
         if (items.length === 0) {
-          setStatus("monitors-status", true, "No monitors found on this account.");
+          setStatus("monitors-status", true, "No monitors yet. Create the first one below.");
           return;
         }
         setStatus("monitors-status", true, "Loaded " + items.length + " monitor(s).");
@@ -497,6 +400,7 @@
           card.appendChild(title);
           card.appendChild(meta);
           card.appendChild(row);
+          window.ApiClayTools.addMonitorTools(card, row, monId, loadMonitors);
           listEl.appendChild(card);
         }
       }
@@ -504,9 +408,11 @@
       function loadMonitors() {
         if (typeof google === "undefined" || !google.script || !google.script.run) return;
         setStatus("monitors-status", true, "Loading monitors...");
+        window.ApiClayTools.waitIn("monitors-list");
         google.script.run
           .withSuccessHandler(renderMonitors)
           .withFailureHandler(function (err) {
+            clearChildren(document.getElementById("monitors-list"));
             setStatus("monitors-status", false, err && err.message ? err.message : String(err));
           })
           .listApiClayMonitors(null);
@@ -517,7 +423,7 @@
         clearChildren(listEl);
         var apps = (data && Array.isArray(data.apps)) ? data.apps : [];
         if (apps.length === 0) {
-          setStatus("apps-status", true, "No Client Apps found on this account.");
+          setStatus("apps-status", true, "No Client Apps yet. Create the first one below.");
           return;
         }
         setStatus("apps-status", true, "Loaded " + apps.length + " Client App(s) (0 credits).");
@@ -564,9 +470,11 @@
       function loadClientApps() {
         if (typeof google === "undefined" || !google.script || !google.script.run) return;
         setStatus("apps-status", true, "Loading Client Apps...");
+        window.ApiClayTools.waitIn("apps-list");
         google.script.run
           .withSuccessHandler(renderClientApps)
           .withFailureHandler(function (err) {
+            clearChildren(document.getElementById("apps-list"));
             setStatus("apps-status", false, err && err.message ? err.message : String(err));
           })
           .listApiClayClientApps(null, null);
@@ -600,12 +508,16 @@
         tabButtons[t].addEventListener("click", function (ev) {
           var target = ev.currentTarget.getAttribute("data-tab");
           for (var j = 0; j < tabButtons.length; j++) {
-            tabButtons[j].classList.toggle("active", tabButtons[j].getAttribute("data-tab") === target);
+            var isOpen = tabButtons[j].getAttribute("data-tab") === target;
+            tabButtons[j].classList.toggle("active", isOpen);
+            tabButtons[j].setAttribute("aria-selected", isOpen ? "true" : "false");
+            tabButtons[j].tabIndex = isOpen ? 0 : -1;
           }
           var panels = document.querySelectorAll(".panel");
           for (var p = 0; p < panels.length; p++) {
             panels[p].classList.toggle("active", panels[p].id === "tab-" + target);
           }
+          window.ApiClayTools.opened(target);
           if (target === "publish" && typeof google !== "undefined" && google.script && google.script.run) {
             google.script.run
               .withSuccessHandler(renderPublishInfo)
@@ -617,6 +529,8 @@
         });
       }
 
+      window.ApiClayTools.start({ refresh: loadAccountOverview, monitors: loadMonitors, apps: loadClientApps });
+      document.getElementById("refresh-balance-btn").addEventListener("click", loadAccountOverview);
       document.getElementById("refresh-apps-btn").addEventListener("click", loadClientApps);
       document.getElementById("refresh-monitors-btn").addEventListener("click", loadMonitors);
 
@@ -631,6 +545,7 @@
         google.script.run
           .withSuccessHandler(function (status) {
             document.getElementById("api-key-input").value = "";
+            window.ApiClayPicker.forget();
             updateKeyUi(status);
             setStatus("key-status", true, "API key saved securely in your user properties.");
           })
@@ -643,6 +558,7 @@
       document.getElementById("clear-key-btn").addEventListener("click", function () {
         google.script.run
           .withSuccessHandler(function (status) {
+            window.ApiClayPicker.forget();
             updateKeyUi(status);
             setStatus("key-status", true, "API key removed.");
           })
@@ -714,6 +630,9 @@
             var msg = "Webset " + targetId + " (" + summary.status + ") - processed " + summary.processed +
               ", succeeded " + summary.succeeded + ", skipped " + summary.skipped + ", failed " + summary.failed + wrotePart + spendPart + ".";
             setStatus("enrich-status", summary.failed === 0, msg);
+            if (summary.moved) {
+              setStatus("enrich-status", false, "The input cells changed since the start, so nothing was written. Use the job list above to write anyway.");
+            }
             loadAccountOverview();
           })
           .withFailureHandler(function (err) {

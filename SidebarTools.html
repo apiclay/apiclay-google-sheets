@@ -1,0 +1,1050 @@
+<script>
+/**
+ * The sidebar's "Call an API", "Read websites", job list and the forms for monitors and Client Apps.
+ * Every text from an API or a website is set as text, never as HTML.
+ */
+window.ApiClayTools = (function () {
+  "use strict";
+
+  var hooks = {};
+  var pressed = null;
+
+  function h(tag, attrs) {
+    var node = document.createElement(tag);
+    Object.keys(attrs || {}).forEach(function (name) {
+      var value = attrs[name];
+      if (value === null || value === undefined || value === false) return;
+      if (name === "text") node.textContent = value;
+      else if (name.indexOf("on") === 0) node.addEventListener(name.slice(2), value);
+      else if (name === "value") node.value = value;
+      else node.setAttribute(name, value === true ? "" : value);
+    });
+    Array.prototype.slice.call(arguments, 2).forEach(function (child) {
+      (Array.isArray(child) ? child : [child]).forEach(function (one) {
+        if (one !== null && one !== undefined) node.append(one);
+      });
+    });
+    return node;
+  }
+
+  function wordsOf(err) {
+    return err && err.message ? err.message : String(err);
+  }
+
+  function busy(button, on) {
+    if (!button) return;
+    button.disabled = on;
+    if (on) button.setAttribute("aria-busy", "true");
+    else button.removeAttribute("aria-busy");
+  }
+
+  /* Calls to the script */
+
+  function server(name) {
+    var args = Array.prototype.slice.call(arguments, 1);
+    return new Promise(function (resolve, reject) {
+      if (!window.google || !window.google.script) {
+        reject(new Error("Open this sidebar in Google Sheets."));
+        return;
+      }
+      var run = window.google.script.run.withSuccessHandler(resolve).withFailureHandler(reject);
+      run[name].apply(run, args);
+    });
+  }
+
+  // The older buttons call google.script.run themselves. This version shows the loading sign on the pressed button.
+  document.addEventListener("click", function (ev) {
+    pressed = ev.target.closest ? ev.target.closest("button") : null;
+    setTimeout(function () { pressed = null; }, 0);
+  }, true);
+
+  function watchedRun(ok, fail) {
+    return new Proxy({}, {
+      get: function (_none, name) {
+        if (name === "withSuccessHandler") return function (next) { return watchedRun(next, fail); };
+        if (name === "withFailureHandler") return function (next) { return watchedRun(ok, next); };
+        return function () {
+          var button = pressed && pressed.getAttribute("role") !== "tab" ? pressed : null;
+          var end = function (then) {
+            return function (value) {
+              busy(button, false);
+              if (then) then(value);
+            };
+          };
+          busy(button, true);
+          var run = window.google.script.run.withSuccessHandler(end(ok)).withFailureHandler(end(fail));
+          run[name].apply(run, arguments);
+        };
+      }
+    });
+  }
+  var watched = window.google && window.google.script ? { script: { get run() { return watchedRun(null, null); } } } : undefined;
+
+  /* Small parts of the screen */
+
+  function statusLine() {
+    var node = h("div", { class: "status-box", role: "status" });
+    return {
+      node: node,
+      say: function (text, kind) {
+        node.className = "status-box" + (text ? " " + (kind || "ok") : "");
+        node.replaceChildren(text || "");
+      },
+      add: function (child) { node.append(child); }
+    };
+  }
+
+  async function run(button, status, words, job) {
+    busy(button, true);
+    status.say(words, "busy");
+    try {
+      return await job();
+    } catch (err) {
+      status.say(wordsOf(err), "err");
+      return undefined;
+    } finally {
+      busy(button, false);
+    }
+  }
+
+  function button(text, onclick, cls) {
+    return h("button", { type: "button", class: cls || "secondary", text: text, onclick: onclick });
+  }
+
+  // Asks by changing its own words. The second press within 6 seconds does it.
+  function twice(text, ask, job) {
+    var timer = null;
+    var one = button(text, function () {
+      if (!timer) {
+        one.textContent = ask;
+        timer = setTimeout(function () { timer = null; one.textContent = text; }, 6000);
+        return;
+      }
+      clearTimeout(timer);
+      timer = null;
+      one.textContent = text;
+      job(one);
+    }, "secondary danger");
+    return one;
+  }
+
+  var nextId = 0;
+  function field(label, input, hint) {
+    input.id = input.id || "ac-" + (++nextId);
+    return h("div", null, h("label", { for: input.id, text: label }), input, hint ? h("div", { class: "hint", text: hint }) : null);
+  }
+
+  function select(options, value, onchange) {
+    var node = h("select", { onchange: onchange });
+    setOptions(node, options, value);
+    return node;
+  }
+
+  function setOptions(node, options, value) {
+    node.replaceChildren.apply(node, options.map(function (one) { return h("option", { value: one[0], text: one[1] }); }));
+    if (value !== undefined && options.some(function (one) { return one[0] === value; })) node.value = value;
+  }
+
+  function text(placeholder, value) {
+    return h("input", { type: "text", placeholder: placeholder, value: value || "", autocomplete: "off" });
+  }
+
+  function check(label, on) {
+    var box = h("input", { type: "checkbox" });
+    box.checked = on;
+    return { box: box, node: h("label", { class: "check" }, box, h("span", { text: label })) };
+  }
+
+  function fold(title) {
+    return h("details", { class: "fold" }, h("summary", { text: title }), Array.prototype.slice.call(arguments, 1));
+  }
+
+  function card(title) {
+    return h("div", { class: "card" }, title ? h("h2", { text: title }) : null, Array.prototype.slice.call(arguments, 1));
+  }
+
+  function plural(count, one, many) {
+    return count + " " + (count === 1 ? one : many);
+  }
+
+  function number(value) {
+    return Number(Number(value).toFixed(6)).toLocaleString("en-US", { maximumFractionDigits: 6 });
+  }
+
+  function short(value, max) {
+    var words = typeof value === "string" ? value : JSON.stringify(value);
+    words = words === undefined ? "" : words.replace(/\s+/g, " ");
+    return words.length > max ? words.slice(0, max) + "..." : words;
+  }
+
+  function copyButton(words) {
+    var one = button("Copy", async function () {
+      try {
+        await navigator.clipboard.writeText(words);
+      } catch (_err) {
+        // The sidebar is a frame, where the clipboard can be closed.
+        var area = h("textarea", { value: words });
+        document.body.append(area);
+        area.select();
+        document.execCommand("copy");
+        area.remove();
+      }
+      one.textContent = "Copied";
+      setTimeout(function () { one.textContent = "Copy"; }, 1500);
+    });
+    return one;
+  }
+
+  // Writes, and asks first when filled cells are in the way.
+  async function writeWith(btn, status, words, call, done) {
+    var answer = await run(btn, status, words, function () { return call(false); });
+    if (!answer) return;
+    if (!answer.filled) {
+      done(answer);
+      return;
+    }
+    status.say(plural(answer.filled, "filled cell is", "filled cells are") + " in the way. ", "err");
+    var over = button("Write over them", async function () {
+      var second = await run(over, status, words, function () { return call(true); });
+      if (second) done(second);
+    }, "secondary danger");
+    status.add(h("div", { class: "btn-row" }, over));
+  }
+
+  function connectFirst() {
+    return h("div", { class: "card connect-first" }, h("h2", { text: "Connect ApiClay first" }),
+      h("p", { text: "This needs your ApiClay API key. Save it in Setup." }),
+      button("Open Setup", function () { document.getElementById("tab-btn-settings").click(); }, "primary"));
+  }
+
+  /* The sheet's columns */
+
+  var place = { columns: [], rows: 0, cell: "", sheet: "" };
+  var columnLists = [];
+
+  function columnOptions(first) {
+    return first.concat(place.columns.map(function (one) {
+      return [one.letter, "Column " + one.letter + (one.name ? ": " + one.name : "")];
+    }));
+  }
+
+  function columnList(first) {
+    var node = select(columnOptions(first), first[0] && first[0][0]);
+    columnLists.push({ node: node, first: first });
+    return node;
+  }
+
+  async function loadPlace() {
+    try {
+      place = await server("getSheetPlace");
+    } catch (_err) {
+      return;
+    }
+    columnLists = columnLists.filter(function (one) { return one.node.isConnected; });
+    columnLists.forEach(function (one) { setOptions(one.node, columnOptions(one.first), one.node.value); });
+  }
+
+  function rowsChoice() {
+    return select([["all", "All rows below the header"], ["selected", "Only the selected rows"]], "all");
+  }
+
+  /* Search for an API, with one field for each input */
+
+  function addPicker(input, methods, onPick) {
+    window.ApiClayPicker.attach({
+      input: input,
+      methods: methods,
+      search: function (words) { return server("searchApiClayCatalog", words, 20); },
+      describe: function (vendor) { return server("describeApiClayVendor", vendor); },
+      onPick: onPick
+    });
+  }
+
+  function routeForm(options) {
+    var search = text("weather, news, exchange rates...");
+    var method = select([["GET", "GET"], ["POST", "POST"]], "GET", function () { if (options.changed) options.changed(); });
+    var inputs = h("div");
+    var node = h("div", null, field("Search for an API", search), field("Method", method, "Set when you choose a route."), inputs);
+    var fields = [];
+
+    function show(choice) {
+      var example = choice.example || {};
+      var given = Object.assign({}, choice.inputs, choice.body || {});
+      var sample = Object.assign({}, example.query, example.body && typeof example.body === "object" ? example.body : null);
+      var list = choice.fields && choice.fields.length ? choice.fields.slice() : [];
+      Object.keys(given).forEach(function (name) {
+        if (!list.some(function (one) { return one.name === name; })) {
+          list.push({ name: name, type: given[name] !== null && typeof given[name] === "object" ? "object" : typeof given[name] });
+        }
+      });
+      method.value = choice.method === "POST" ? "POST" : "GET";
+      inputs.replaceChildren();
+      fields = list.map(function (one) {
+        var choices = Array.isArray(one.options) && one.options.length && !(one.max_picks > 1) ? one.options : null;
+        var value = choices ? select([["", "Choose"]].concat(choices.map(function (v) { return [String(v), String(v)]; })), "") : text("");
+        if (given[one.name] !== undefined) value.value = typeof given[one.name] === "string" ? given[one.name] : JSON.stringify(given[one.name]);
+        value.setAttribute("aria-label", one.name);
+        var hint = [one.description || "", one.options && one.max_picks > 1 ? one.options.join(", ") : ""];
+        if (!choices && sample[one.name] !== undefined) hint.push("Example: " + short(sample[one.name], 60));
+        var from = null;
+        if (options.columns) {
+          from = columnList([["", "Type a value"]]);
+          from.setAttribute("aria-label", "Where the value of " + one.name + " comes from");
+          from.addEventListener("change", function () { value.hidden = from.value !== ""; });
+        }
+        value.id = "ac-" + (++nextId);
+        inputs.append(h("div", { class: "one-input" },
+          h("label", { for: value.id, text: one.name + (one.required ? "" : " (optional)") }), from, value,
+          h("div", { class: "hint", text: hint.filter(Boolean).join(" ") })));
+        return { about: one, from: from, value: value };
+      });
+      if (options.changed) options.changed();
+    }
+
+    addPicker(search, ["GET", "POST"], show);
+    search.addEventListener("change", function () {
+      if (/^[^\s\/]+\/\S/.test(search.value.trim()) && options.changed) options.changed();
+    });
+    return {
+      node: node,
+      route: function () { return search.value.trim(); },
+      method: function () { return method.value; },
+      read: function () {
+        if (!/^\/*[^\s\/]+\/\S/.test(search.value.trim())) {
+          search.focus();
+          throw new Error("Search for an API and choose a route first.");
+        }
+        return {
+          route: search.value.trim(),
+          method: method.value,
+          inputs: fields.map(function (one) {
+            return {
+              name: one.about.name, type: one.about.type || "", required: Boolean(one.about.required),
+              column: one.from ? one.from.value : "", value: one.value.value
+            };
+          })
+        };
+      }
+    };
+  }
+
+  /* Reading an answer */
+
+  function join(path, key, inList) {
+    if (inList) return path + "[" + key + "]";
+    if (/^[A-Za-z0-9_-]+$/.test(key)) return (path ? path + "." : "") + key;
+    return path + "[" + (key.indexOf("\"") >= 0 ? "'" + key + "'" : "\"" + key + "\"") + "]";
+  }
+
+  function answerTree(data, onTick) {
+    var MOST = 50;
+    function branch(value, path, name, open) {
+      if (value === null || typeof value !== "object") {
+        var one = check(name + ": " + short(value, 70), false);
+        one.box.addEventListener("change", function () { onTick(path, one.box.checked); });
+        return one.node;
+      }
+      var inList = Array.isArray(value);
+      var keys = Object.keys(value);
+      var body = h("div");
+      var filled = false;
+      var node = h("details", null, h("summary", { text: name + (inList ? " (list of " + keys.length + ")" : "") }), body);
+      function fill() {
+        if (filled || !node.open) return;
+        filled = true;
+        keys.slice(0, MOST).forEach(function (key) {
+          body.append(branch(value[key], join(path, key, inList), inList ? "Item " + (Number(key) + 1) : key, false));
+        });
+        if (keys.length > MOST) body.append(h("div", { class: "hint", text: "and " + (keys.length - MOST) + " more" }));
+      }
+      node.addEventListener("toggle", fill);
+      node.open = open;
+      fill();
+      return node;
+    }
+    return h("div", { class: "tree" }, branch(data, "", "The answer", true));
+  }
+
+  function listsIn(data) {
+    var out = [];
+    (function walk(value, path, depth) {
+      if (value === null || typeof value !== "object" || depth > 6 || out.length >= 50) return;
+      if (Array.isArray(value)) {
+        if (value.length) out.push({ path: path, items: value });
+        if (value.length) walk(value[0], join(path, 0, true), depth + 1);
+        return;
+      }
+      Object.keys(value).forEach(function (key) { walk(value[key], join(path, key, false), depth + 1); });
+    })(data, "", 0);
+    return out.sort(function (a, b) { return b.items.length - a.items.length; });
+  }
+
+  // The fields of the first items, one level into records, so that "price.amount" can be a column too.
+  function fieldsOf(items) {
+    var names = [];
+    items.slice(0, 20).forEach(function (item) {
+      if (item === null || typeof item !== "object") {
+        if (names.indexOf("") < 0) names.push("");
+        return;
+      }
+      Object.keys(item).forEach(function (key) {
+        var value = item[key];
+        var keys = value !== null && typeof value === "object" && !Array.isArray(value) ? Object.keys(value).map(function (k) { return [key, k]; }) : [[key]];
+        keys.forEach(function (path) {
+          var name = JSON.stringify(path);
+          if (names.indexOf(name) < 0) names.push(name);
+        });
+      });
+    });
+    return names.slice(0, 60).map(function (name) { return name ? JSON.parse(name) : []; });
+  }
+
+  function valueOf(item, path) {
+    return path.reduce(function (value, key) {
+      return value !== null && typeof value === "object" && Object.prototype.hasOwnProperty.call(value, key) ? value[key] : "";
+    }, item);
+  }
+
+  /* Call an API */
+
+  function callTab(panel) {
+    var MAX_VALUES = 20;
+    var form = routeForm({ columns: true, changed: changed });
+    var oneStatus = statusLine();
+    var getStatus = statusLine();
+    var result = h("div");
+    var paths = h("textarea", { rows: 3, placeholder: "results[0].title" });
+    var useCard = card("2. Put it in the sheet");
+    var formulaBox = h("div");
+    var listBox = h("div");
+    var rowsBox = h("div");
+    var lastRoute = "";
+
+    function ticked() {
+      return paths.value.split("\n").map(function (line) { return line.trim(); }).filter(Boolean).slice(0, MAX_VALUES);
+    }
+
+    function changed() {
+      useCard.hidden = !form.route();
+      var now = form.method() + " " + form.route();
+      if (now !== lastRoute) {
+        lastRoute = now;
+        paths.value = "";
+        result.replaceChildren();
+        listBox.replaceChildren();
+        getStatus.say("");
+        oneStatus.say("");
+      }
+      showFormula();
+    }
+
+    var get = button("Get one answer (uses credits)", async function () {
+      var got = await run(get, getStatus, "Calling the API...", function () {
+        return server("getOneAnswer", Object.assign(form.read(), { rows: rows.value }));
+      });
+      if (!got) return;
+      var data = JSON.parse(got.json);
+      getStatus.say((got.saved ? "From the last 5 minutes, so it cost nothing." : "Done.") + (got.row ? " It used row " + got.row + "." : ""));
+      hooks.refresh();
+      if (got.json.length > 1000000) {
+        result.replaceChildren(h("p", { class: "hint", text: "The answer is too long to show here (" + Math.round(got.json.length / 1000) + " KB)." }));
+      } else {
+        result.replaceChildren(h("h3", { text: "Tick the values that you want" }), answerTree(data, function (path, on) {
+          var now = ticked().filter(function (one) { return one !== path; });
+          if (on && path) now.push(path);
+          paths.value = now.join("\n");
+        }));
+      }
+      showList(data);
+    }, "primary");
+
+    /* Formula */
+
+    var formulaStatus = statusLine();
+    function showFormula() {
+      if (form.method() === "POST") {
+        formulaBox.replaceChildren(h("p", { class: "hint", text: "This is a POST route. A formula can only use GET, so use \"Fill many rows\"." }));
+        return;
+      }
+      var insert = button("Insert in the selected cell", function () {
+        writeWith(insert, formulaStatus, "Writing the formula...", function (replace) {
+          return server("insertApiClayFormula", form.read(), ticked(), replace);
+        }, function (done) {
+          formulaStatus.say("Written in " + done.cell + (done.count > 1 ? " and " + (done.count - 1) + " more to the right" : "") + ". You can pull it down.");
+          formulaStatus.add(h("div", { class: "hint" }, h("code", { text: done.formula })));
+        });
+      }, "primary");
+      formulaBox.replaceChildren(
+        h("p", { class: "hint", text: "Good for a few cells. Google can run a formula again, for example when you open the sheet. Each new call uses credits. The same call within 5 minutes is free." }),
+        h("div", { class: "btn-row" }, insert), formulaStatus.node);
+    }
+
+    /* List */
+
+    function showList(data) {
+      var lists = listsIn(data);
+      listBox.replaceChildren();
+      if (!lists.length) {
+        listBox.append(h("p", { class: "hint", text: "This answer has no list." }));
+        return;
+      }
+      var status = statusLine();
+      var ticks = h("div");
+      var fields = [];
+      var which = select(lists.map(function (one, i) {
+        return [String(i), (one.path || "The answer") + " (" + plural(one.items.length, "item", "items") + ")"];
+      }), "0", showFields);
+      function showFields() {
+        fields = fieldsOf(lists[which.value].items).map(function (path, i) {
+          var one = check(path.length ? path.join(".") : "Value", i < 8);
+          return { path: path, box: one.box, node: one.node };
+        });
+        ticks.replaceChildren.apply(ticks, fields.map(function (one) { return one.node; }));
+      }
+      var write = button("Write from the selected cell", function () {
+        var chosen = fields.filter(function (one) { return one.box.checked; });
+        if (!chosen.length) {
+          status.say("Tick at least one field.", "err");
+          return;
+        }
+        var items = lists[which.value].items;
+        writeWith(write, status, "Writing...", function (replace) {
+          return server("writeApiClayTable", chosen.map(function (one) { return one.path.join(".") || "Value"; }), items.map(function (item) {
+            return chosen.map(function (one) { return valueOf(item, one.path); });
+          }), replace);
+        }, function (done) {
+          status.say(plural(done.rows, "row", "rows") + " written from " + done.cell + ". This was free.");
+        });
+      }, "primary");
+      listBox.append(field("List", which), h("label", { text: "Fields" }), ticks, h("div", { class: "btn-row" }, write), status.node);
+      if (data && typeof data === "object" && data.truncated === true) {
+        listBox.append(h("p", { class: "hint", text: "The API says that this answer is not complete, so some rows are missing." }));
+      }
+      showFields();
+    }
+
+    /* Many rows */
+
+    var rows = rowsChoice();
+    var output = columnList([["", "Next free columns"]]);
+    var limit = h("input", { type: "number", min: "0", step: "any", placeholder: "0.50" });
+    var start = button("Start the job (uses credits)", function () {
+      writeWith(start, oneStatus, "Starting...", function (replace) {
+        return server("startApiClayRows", manyForm(), ticked(), limit.value, replace);
+      }, function (done) { jobStarted(done, oneStatus); });
+    }, "primary");
+    start.hidden = true;
+    var test = button("Check first (free)", async function () {
+      var got = await run(test, oneStatus, "Checking the rows...", function () { return server("checkApiClayRows", manyForm(), ticked()); });
+      if (!got) return;
+      if (got.total !== null) limit.value = String(got.total || 0.0001);
+      start.hidden = false;
+      oneStatus.say([
+        plural(got.rows, "row", "rows") + (got.skipped ? ", " + got.skipped + " empty left out" : "") + ".",
+        got.price === null ? "The price of this API is not known." : number(got.price) + " credits for each row, about " + number(got.total) + " in all. A route that uses a browser can cost more.",
+        "Results go in " + (got.from === got.to ? "column " + got.from : "columns " + got.from + " to " + got.to) + (got.filled ? ", where " + plural(got.filled, "cell is", "cells are") + " filled now" : "") + "."
+      ].join(" "));
+    });
+    function manyForm() {
+      return Object.assign(form.read(), { rows: rows.value, output: output.value });
+    }
+    rowsBox.append(
+      h("p", { class: "hint", text: "Good for up to 10,000 rows. Take at least one input from a column. The job goes on when you close the sidebar." }),
+      field("Rows", rows), field("Write the results in", output),
+      field("Most credits this job may use", limit, "Filled in by the free check."),
+      h("div", { class: "btn-row" }, test, start), oneStatus.node);
+
+    useCard.append(
+      field("Values to take, one on each line", paths, "Ticking values in the answer fills this in. Empty takes the whole answer."),
+      fold("Insert a formula", formulaBox), fold("Write a list as a table", listBox), fold("Fill many rows", rowsBox));
+    listBox.append(h("p", { class: "hint", text: "Get one answer first." }));
+    panel.append(card("1. Choose an API", form.node, h("div", { class: "btn-row" }, get), getStatus.node, result), useCard,
+      h("details", { class: "card fold" }, h("summary", { text: "How do I find an API?" }),
+        h("p", { text: "Type what you need, for example \"weather\". Choose the API, then one of its routes. You can also copy the cURL command from an API's page and paste it." }),
+        h("a", { href: "https://apiclay.com/discover", target: "_blank", rel: "noopener noreferrer", text: "See all APIs on ApiClay" }),
+        h("p", { class: "hint", text: "Example formula:" }), h("code", { text: "=APICLAY(\"vendor/route\",\"{\"\"q\"\":\"\"coffee\"\"}\",\"data.name\")" }))
+    );
+    useCard.hidden = true;
+  }
+
+  /* Read websites */
+
+  function linksIn(words) {
+    var seen = {};
+    return (words.match(/https?:\/\/[^\s<>"']+/gi) || []).map(function (link) {
+      return link.replace(/[),.;]+$/, "");
+    }).filter(function (link) {
+      var isNew = !seen[link];
+      seen[link] = true;
+      return isNew;
+    });
+  }
+
+  function pagesTab(panel) {
+    var MANY = 25;
+    var box = h("textarea", { rows: 4, placeholder: "https://example.com/page" });
+    var status = statusLine();
+    var fromColumn = null;
+    var stopped = false;
+    var prices = null;
+    var what = select([
+      ["product", "Product details (title, price, picture)"], ["text", "Text"], ["markdown", "Text with headings (Markdown)"],
+      ["links", "Links"], ["json", "Structured data (json)"], ["page_json", "Data hidden in the page (page_json)"],
+      ["semantic_tree", "Structure of the page (semantic_tree)"], ["xhr_json", "Data that the page loads itself (xhr_json)"]
+    ], "product", showCount);
+    var render = select([["auto", "Automatic"], ["static", "Without a browser (cheapest)"], ["js", "With a real browser"]], "auto", showCount);
+    var selector = text("main, .article");
+    var limit = h("input", { type: "number", min: "0", step: "any", placeholder: "0.50" });
+    var limitBox = field("Most credits this job may use", limit);
+    var count = h("div", { class: "hint" });
+    var cost = h("div", { class: "hint" });
+    var read = button("Read the pages (uses credits)", start, "primary");
+    var stop = button("Stop", function () { stopped = true; stop.disabled = true; });
+    stop.hidden = limitBox.hidden = true;
+
+    function links() {
+      return fromColumn ? fromColumn.links : linksIn(box.value).map(function (url) { return { url: url }; });
+    }
+    function asJob() {
+      return links().length > MANY && what.value !== "product" && what.value !== "page_json";
+    }
+    function showCount() {
+      var all = links().length;
+      count.textContent = !all ? "" : plural(all, "page", "pages") + " to read" + (fromColumn ? ", from column " + fromColumn.column + (fromColumn.left ? " (" + fromColumn.left + " empty of a link or repeated)" : "") : "") + "." +
+        (asJob() ? " This runs as a job, so you can close the sidebar." : all > MANY ? " Keep the sidebar open until all are read." : "");
+      limitBox.hidden = !asJob();
+      if (!prices) return;
+      var parts = ["Each page costs from " + number(prices.min_cost_per_request || 0) + " credits, plus its proxy data."];
+      if (render.value !== "static") parts.push((render.value === "js" ? "The browser adds " : "If a browser is needed, it adds ") + number(prices.browser_render_fee || 0) + " credits.");
+      var option = (prices.options || []).filter(function (one) { return one.type === (document.getElementById("proxy-pool-input").value || "residential"); })[0];
+      if (document.getElementById("proxy-mode-select").value === "own") parts.push("Your own proxy is used.");
+      else if (option) parts.push("Proxy data costs " + number(option.price_per_gb) + " credits for each GB.");
+      parts.push("A failed page costs nothing. Proxy settings are in Setup.");
+      cost.textContent = parts.join(" ");
+      if (asJob() && !limit.value) limit.value = String(Number((all * ((prices.min_cost_per_request || 0) + (prices.browser_render_fee || 0)) * 1.5).toFixed(4)) || "");
+    }
+
+    async function start() {
+      var list = links();
+      var options = { format: what.value, render: render.value, selector: selector.value.trim() };
+      if (!list.length) {
+        status.say("Paste at least one link that starts with https://.", "err");
+        return;
+      }
+      if (asJob() && !(Number(limit.value) > 0)) {
+        status.say("Set the most credits that this job may use.", "err");
+        limit.focus();
+        return;
+      }
+      var job = asJob();
+      await writeWith(read, status, "Preparing the sheet...", function (replace) {
+        return server("preparePages", list, options.format, fromColumn ? fromColumn.column : "", replace);
+      }, function (made) {
+        if (!job) {
+          readAll(made, options);
+          return;
+        }
+        run(read, status, "Starting...", function () { return server("startPageJob", made, options, limit.value); })
+          .then(function (done) { if (done) jobStarted(done, status); });
+      });
+    }
+
+    // One page after the other. Each answer is in the sheet before the next page starts.
+    async function readAll(made, options) {
+      var failed = [];
+      var done = 0;
+      stopped = false;
+      busy(read, true);
+      stop.hidden = false;
+      stop.disabled = false;
+      try {
+        for (var i = 0; i < made.links.length && !stopped; i++) {
+          status.say("Reading page " + (i + 1) + " of " + made.links.length + "...", "busy");
+          try {
+            var one = await server("readPageToRow", made, made.links[i], options);
+            if (one.error) failed.push(one.error);
+          } catch (err) {
+            failed.push(wordsOf(err));
+          }
+          done++;
+        }
+      } finally {
+        busy(read, false);
+        stop.hidden = true;
+      }
+      var left = made.links.length - done;
+      status.say(plural(done - failed.length, "page", "pages") + " read." +
+        (failed.length ? " " + failed.length + " failed: " + failed[0] : "") + (left ? " Stopped, " + left + " not read." : ""), failed.length ? "err" : "ok");
+      hooks.refresh();
+    }
+
+    var pick = button("Use the selected cells", async function () {
+      var got = await run(pick, status, "Reading the cells...", function () { return server("getSelectedLinks"); });
+      if (!got) return;
+      status.say("");
+      fromColumn = got;
+      box.value = got.links.map(function (one) { return one.url; }).join("\n");
+      showCount();
+    });
+    box.addEventListener("input", function () { fromColumn = null; showCount(); });
+    panel.append(card("Read websites",
+      field("Links, one on each line", box), h("div", { class: "btn-row" }, pick), count,
+      field("What to read", what),
+      fold("How to read the page", field("Browser", render, "Some pages show their text only in a browser."),
+        field("Only this part of the page (CSS selector, optional)", selector)),
+      limitBox, cost,
+      h("p", { class: "hint", text: "Links from the box make a table at the selected cell. Links from cells get their results next to them. Pictures belong to their website, so ask before you publish them." }),
+      h("div", { class: "btn-row" }, read, stop), status.node), priceCard());
+
+    return function opened() {
+      if (prices) {
+        showCount();
+        return;
+      }
+      server("getApiClayPricingCatalog").then(function (got) {
+        prices = got;
+        showCount();
+      }).catch(function () { cost.textContent = "The prices could not be loaded."; });
+    };
+  }
+
+  function priceCard() {
+    var column = columnList([["", "Choose the column with the prices"]]);
+    var rows = rowsChoice();
+    var percent = text("10");
+    var amount = text("0");
+    var rate = text("1");
+    var ending = select([["", "As calculated"], ["0.99", ".99"], ["0.95", ".95"], ["0.00", ".00"]], "");
+    var status = statusLine();
+    var add = button("Add the price column (free)", async function () {
+      var done = await run(add, status, "Adding the column...", function () {
+        return server("insertPriceColumn", { column: column.value, rows: rows.value, percent: percent.value, amount: amount.value, rate: rate.value, ending: ending.value });
+      });
+      if (!done) return;
+      status.say("Column " + done.column + " has the new prices. It is a normal formula, so you can change it.");
+      status.add(h("div", { class: "hint" }, h("code", { text: done.formula })));
+      loadPlace();
+    }, "primary");
+    return h("details", { class: "card fold" }, h("summary", { text: "Change prices with a rule" }),
+      field("Prices", column), field("Rows", rows), field("Add percent", percent, "10 makes it 10% higher, -10 makes it 10% lower."),
+      field("Add an amount", amount), field("Exchange rate", rate, "Only for prices in another currency."), field("Price ending", ending, "Goes up to the next price with this ending."),
+      h("div", { class: "btn-row" }, add), status.node);
+  }
+
+  /* Jobs */
+
+  var jobsList = h("div");
+  var jobsStatus = statusLine();
+  var jobsShown = [];
+  var jobsTimer = null;
+  var ownJobs = {};
+  var STATES = { queued: "Waiting", running: "Running", paused: "Paused", done: "Finished", failed: "Stopped with an error", cancelled: "Cancelled" };
+
+  function jobStarted(done, status) {
+    ownJobs[done.websetId] = true;
+    status.say("The job started with " + plural(done.rows, "row", "rows") + ". Its results are written when it is finished.");
+    document.getElementById("tab-btn-enrich").click();
+  }
+
+  function isActive(job) {
+    return job.status === "queued" || job.status === "running";
+  }
+
+  async function writeJob(job, btn, status) {
+    var done = await run(btn, status, "Writing the results...", function () { return server("checkAndWriteApiClayWebset", job.id, false); });
+    if (!done) return;
+    if (done.moved) {
+      status.say("The input cells changed since the start, for example by sorting. The results could land in the wrong rows.", "err");
+      var anyway = button("Write anyway", async function () {
+        var second = await run(anyway, status, "Writing the results...", function () { return server("checkAndWriteApiClayWebset", job.id, true); });
+        if (second) wrote(job, second, status);
+      }, "secondary danger");
+      status.add(h("div", { class: "btn-row" }, anyway));
+      return;
+    }
+    wrote(job, done, status);
+  }
+
+  function wrote(job, done, status) {
+    if (done.wroteRows) job.written = !isActive(job) && job.status !== "paused";
+    delete ownJobs[job.id];
+    status.say(done.wroteRows ? plural(done.wroteRows, "row", "rows") + " written." + (done.failed ? " " + done.failed + " failed: " + done.errors[0] : "")
+      : "Nothing was written. The sheet of this job may have been renamed.", done.wroteRows && !done.failed ? "ok" : "err");
+    hooks.refresh();
+    showWaiting();
+  }
+
+  function jobRow(job) {
+    var status = statusLine();
+    var node = h("div", { class: "app-item" });
+    function draw() {
+      function control(label, act, words) {
+        var one = button(label, async function () {
+          var ok = await run(one, status, words, async function () {
+            await server("controlApiClayWebset", job.id, act, {});
+            return server("getApiClayJob", job.id);
+          });
+          if (!ok) return;
+          Object.assign(job, ok);
+          status.say("");
+          draw();
+          watchJobs();
+        });
+        return one;
+      }
+      var write = button(job.written ? "Write again" : "Write the results", function () { writeJob(job, write, status).then(draw); }, job.written ? "secondary" : "primary");
+      var again = button("Try failed rows again", async function () {
+        var done = await run(again, status, "Starting...", function () { return server("retryFailedRows", job.id); });
+        if (!done) return;
+        ownJobs[done.websetId] = true;
+        loadJobs();
+      });
+      var bar = h("progress", { max: String(job.total || 1), "aria-label": "Rows done" });
+      bar.value = job.done;
+      node.replaceChildren(
+        h("div", { class: "app-title", text: job.name }),
+        h("div", { class: "hint", text: [
+          STATES[job.status] || job.status, job.done + " of " + job.total + " rows", job.failed ? job.failed + " failed" : "",
+          job.spent === null ? "" : number(job.spent) + " credits used", job.here ? "for \"" + job.sheet + "\"" : "from another place", job.written ? "written" : ""
+        ].filter(Boolean).join(" · ") }),
+        isActive(job) || job.status === "paused" ? bar : "",
+        job.reason ? h("div", { class: "hint", text: job.reason.replace(/_/g, " ") }) : "",
+        h("div", { class: "btn-row" },
+          job.here && !isActive(job) ? write : null,
+          isActive(job) ? control("Pause", "pause", "Pausing...") : null,
+          job.status === "paused" ? control("Continue", "resume", "Starting again...") : null,
+          job.here && job.failed && !isActive(job) && job.status !== "paused" ? again : null,
+          isActive(job) || job.status === "paused" ? twice("Cancel", "Press again to cancel", function (btn) {
+            run(btn, status, "Cancelling...", async function () {
+              await server("controlApiClayWebset", job.id, "cancel", {});
+              Object.assign(job, await server("getApiClayJob", job.id));
+              status.say("");
+              draw();
+            });
+          }) : twice("Delete", "Press again to delete", function (btn) {
+            run(btn, status, "Deleting...", async function () {
+              await server("deleteApiClayWebset", job.id);
+              jobsShown = jobsShown.filter(function (one) { return one.job !== job; });
+              node.remove();
+              showWaiting();
+            });
+          })),
+        status.node);
+    }
+    draw();
+    return { job: job, node: node, draw: draw, status: status };
+  }
+
+  async function loadJobs() {
+    clearTimeout(jobsTimer);
+    waitIn(jobsList);
+    jobsStatus.say("");
+    try {
+      var jobs = await server("getApiClayJobs");
+      jobsShown = jobs.map(jobRow);
+      jobsList.replaceChildren.apply(jobsList, jobsShown.map(function (one) { return one.node; }));
+      if (!jobs.length) jobsList.replaceChildren(h("p", { class: "hint", text: "No jobs yet. Start one in \"Call an API\" with \"Fill many rows\"." }));
+      watchJobs();
+    } catch (err) {
+      jobsList.replaceChildren();
+      jobsStatus.say(wordsOf(err), "err");
+    }
+  }
+
+  // Asks every 5 seconds, only for running jobs and only while this tab is open.
+  function watchJobs() {
+    clearTimeout(jobsTimer);
+    jobsShown.forEach(function (one) {
+      if (ownJobs[one.job.id] && one.job.here && !one.job.written && !isActive(one.job) && one.job.status !== "paused") {
+        delete ownJobs[one.job.id];
+        writeJob(one.job, null, one.status).then(one.draw);
+      }
+    });
+    var active = jobsShown.filter(function (one) { return isActive(one.job); }).slice(0, 5);
+    if (!active.length) return;
+    jobsTimer = setTimeout(async function () {
+      if (!document.hidden && document.getElementById("tab-enrich").classList.contains("active")) {
+        await Promise.all(active.map(async function (one) {
+          try {
+            Object.assign(one.job, await server("getApiClayJob", one.job.id));
+            one.draw();
+          } catch (_err) {
+            // The next round asks again.
+          }
+        }));
+      }
+      watchJobs();
+    }, 5000);
+  }
+
+  async function showWaiting() {
+    var box = document.getElementById("waiting-jobs");
+    try {
+      var count = await server("countWaitingJobs");
+      box.hidden = !count;
+      box.replaceChildren(plural(count, "job has", "jobs have") + " results that are not in the sheet yet. ",
+        button("Show", function () { document.getElementById("tab-btn-enrich").click(); }));
+    } catch (_err) {
+      box.hidden = true;
+    }
+  }
+
+  /* Monitors */
+
+  function monitorForm(node) {
+    var form = routeForm({});
+    var name = text("Price of coffee");
+    var how = select([["300", "Every 5 minutes"], ["900", "Every 15 minutes"], ["3600", "Every hour"], ["21600", "Every 6 hours"], ["86400", "Every day"], ["604800", "Every week"]], "86400");
+    var watch = text("data.price");
+    var url = text("https://example.com/hook");
+    var status = statusLine();
+    var make = button("Create the monitor", async function () {
+      var done = await run(make, status, "Creating...", function () {
+        return server("createSheetMonitor", Object.assign(form.read(), { name: name.value, interval: how.value, watch: watch.value, url: url.value }));
+      });
+      if (!done) return;
+      hooks.monitors();
+      status.say("Created. Each check uses credits. Copy this signing secret now, because it is not shown again:");
+      status.add(h("div", { class: "hint" }, h("code", { text: done.secret })));
+      status.add(h("div", { class: "btn-row" }, copyButton(done.secret)));
+    }, "primary");
+    node.append(h("details", { class: "card fold" }, h("summary", { text: "Create a monitor" }),
+      h("p", { class: "hint", text: "ApiClay calls an API on a schedule and sends a message when the answer changes. A sheet cannot receive this message by itself. Use the web address of a tool such as Zapier, Make or your own server." }),
+      field("Name", name), form.node, field("How often?", how), field("Value to watch (optional)", watch, "Empty watches the whole answer."),
+      field("Web address that receives the message", url), h("div", { class: "btn-row" }, make), status.node));
+  }
+
+  function addMonitorTools(item, row, id, reload) {
+    var status = statusLine();
+    var last = button("Last messages", async function () {
+      var got = await run(last, status, "Loading...", function () { return server("getApiClayMonitorDeliveries", id); });
+      if (!got) return;
+      var list = (got.deliveries || []).slice(0, 5);
+      status.say(list.length ? list.map(function (one) {
+        return new Date(one.sent_at * 1000).toLocaleString() + ": " + (one.ok ? "received" : "failed" + (one.error ? ", " + one.error : one.status_code ? " (" + one.status_code + ")" : ""));
+      }).join(" · ") : "No message was sent yet.");
+    });
+    row.append(last, twice("Delete", "Press again to delete", function (btn) {
+      run(btn, status, "Deleting...", async function () {
+        await server("deleteApiClayMonitor", id);
+        reload();
+      });
+    }));
+    item.append(status.node);
+  }
+
+  /* Client Apps */
+
+  function appForm(node) {
+    var name = text("My website");
+    var platform = select([["web", "Website"], ["ios", "iPhone app"], ["android", "Android app"]], "web", function () { originBox.hidden = platform.value !== "web"; });
+    var origins = h("textarea", { rows: 2, placeholder: "https://example.com" });
+    var originBox = field("Addresses of the website, one on each line", origins, "localhost works without an entry, with an hourly limit.");
+    var search = text("Search, then choose a route");
+    var chosen = h("div");
+    var routes = [];
+    var status = statusLine();
+
+    function draw() {
+      chosen.replaceChildren.apply(chosen, routes.map(function (one) {
+        return h("div", { class: "app-item" }, h("div", { text: one.method + " " + one.vendor + one.path }),
+          h("div", { class: "btn-row" }, button("Remove", function () { routes.splice(routes.indexOf(one), 1); draw(); })));
+      }));
+    }
+    var make = button("Create the Client App (free)", async function () {
+      var done = await run(make, status, "Creating...", function () {
+        if (!name.value.trim()) throw new Error("Give the app a name.");
+        if (!routes.length) throw new Error("Add at least one route.");
+        return server("createApiClayClientApp", {
+          name: name.value, platform: platform.value, routes: routes,
+          web_origins: platform.value === "web" ? origins.value.split(/\s+/).filter(Boolean) : []
+        });
+      });
+      if (!done) return;
+      var id = String((done.app && done.app.app_id) || done.app_id || "");
+      hooks.apps();
+      status.say("Created. Its App ID is public, so it can stand in your website or app:");
+      if (id) {
+        status.add(h("div", { class: "hint" }, h("code", { text: id })));
+        status.add(h("div", { class: "btn-row" }, copyButton(id)));
+      }
+    }, "primary");
+    node.append(h("details", { class: "card fold" }, h("summary", { text: "Create a Client App" }),
+      h("p", { class: "hint", text: "An App ID lets your website or phone app call the routes you choose, without your API key. Calls use your credits." }),
+      field("Name", name), field("For", platform), originBox, field("Add a route", search), chosen, h("div", { class: "btn-row" }, make), status.node));
+    addPicker(search, ["GET", "POST", "PUT", "PATCH", "DELETE"], function (choice) {
+      var path = "/" + choice.path;
+      if (!routes.some(function (one) { return one.vendor === choice.vendor && one.path === path && one.method === choice.method; })) {
+        routes.push({ vendor: choice.vendor, method: choice.method, path: path });
+      }
+      search.value = "";
+      draw();
+    });
+  }
+
+  /* Start */
+
+  function waitIn(list) {
+    var node = typeof list === "string" ? document.getElementById(list) : list;
+    node.replaceChildren(h("div", { class: "waiting" }), h("div", { class: "waiting" }));
+  }
+
+  var pagesOpened = null;
+  function opened(tab) {
+    if (document.body.classList.contains("no-key")) return;
+    loadPlace();
+    if (tab === "pages") pagesOpened();
+    if (tab === "enrich") loadJobs();
+  }
+
+  function start(given) {
+    hooks = given;
+    callTab(document.getElementById("tab-call"));
+    pagesOpened = pagesTab(document.getElementById("tab-pages"));
+    var jobs = document.getElementById("jobs-card");
+    var again = button("Refresh", loadJobs);
+    jobs.append(h("h2", { text: "Your jobs" }), h("p", { class: "hint", text: "The last 15 jobs of your account. Jobs go on when the sidebar is closed." }),
+      h("div", { class: "btn-row" }, again), jobsStatus.node, jobsList);
+    monitorForm(document.getElementById("new-monitor"));
+    appForm(document.getElementById("new-app"));
+    addPicker(document.getElementById("enrich-route"), ["GET"], function (choice) {
+      var param = document.getElementById("enrich-param");
+      var first = (choice.fields || []).filter(function (one) { return one.required; })[0] || (choice.fields || [])[0];
+      if (first) param.value = first.name;
+    });
+    document.querySelectorAll(".panel:not(#tab-settings)").forEach(function (panel) { panel.prepend(connectFirst()); });
+
+    var tabs = Array.prototype.slice.call(document.querySelectorAll(".tab-btn"));
+    document.querySelector(".tabs").addEventListener("keydown", function (ev) {
+      var step = { ArrowRight: 1, ArrowLeft: -1 }[ev.key];
+      if (!step) return;
+      ev.preventDefault();
+      var next = tabs[(tabs.indexOf(document.activeElement) + step + tabs.length) % tabs.length];
+      next.focus();
+      next.click();
+    });
+  }
+
+  return {
+    watched: watched,
+    start: start,
+    opened: opened,
+    waitIn: waitIn,
+    addMonitorTools: addMonitorTools,
+    connected: function (yes) {
+      document.body.classList.toggle("no-key", !yes);
+      document.getElementById("refresh-balance-btn").hidden = !yes;
+      if (!yes) document.getElementById("top-balance").textContent = "";
+      if (yes) {
+        loadPlace();
+        showWaiting();
+      }
+    },
+    showBalance: function (account) {
+      var spent = account && account.totals && account.totals.net_spent_30d;
+      document.getElementById("top-balance").textContent = number((account && account.balance) || 0) + " credits" +
+        (spent === undefined || spent === null ? "" : ", " + number(spent) + " used in 30 days");
+    }
+  };
+})();
+</script>
