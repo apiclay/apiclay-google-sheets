@@ -317,7 +317,7 @@ test("Account status (=APICLAY_BALANCE), pricing catalog, and Monitors /v1/ REST
     fetchHandler: (url, opts) => {
       seen.push({ method: opts.method, url });
       if (url.startsWith("https://api.apiclay.com/v1/account/status")) {
-        return { status: 200, body: { balance: 12.5, totals: { net_spent_30d: 1.25 } } };
+        return { status: 200, body: { balance: 12.5, days: [{ date: "2026-12-01", debit: 1.5, refund: 0.25 }] } };
       }
       if (url === "https://api.apiclay.com/v1/pricing/catalog") {
         return { status: 200, body: { available: true, browser_render_fee: 0.005, options: [{ type: "residential", country: "US", price_per_gb: 2.5 }] } };

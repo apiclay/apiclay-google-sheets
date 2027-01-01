@@ -250,11 +250,13 @@
         if (typeof google === "undefined" || !google.script || !google.script.run) return;
         google.script.run
           .withSuccessHandler(function (acct) {
-            var spent = acct && acct.totals && acct.totals.net_spent_30d !== undefined ? acct.totals.net_spent_30d : 0;
+            var spent = (acct && Array.isArray(acct.days) ? acct.days : []).reduce(function (sum, day) {
+              return sum + (Number(day.debit) || 0) - (Number(day.refund) || 0);
+            }, 0);
             showKeyAccepted(true);
             window.ApiClayTools.showBalance(acct);
             document.getElementById("balance-display").textContent =
-              "Balance: " + String(acct && acct.balance !== undefined ? acct.balance : 0) + " cr (30d net: " + String(spent) + " cr)";
+              "Balance: " + String(acct && acct.balance !== undefined ? acct.balance : 0) + " cr (7d net: " + String(Number(spent.toFixed(6))) + " cr)";
           })
           .withFailureHandler(function (err) {
             document.getElementById("balance-display").textContent = "";

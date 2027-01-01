@@ -1146,7 +1146,7 @@ function APICLAY_DESCRIBE(vendor) {
 }
 
 /**
- * Returns live account balance, 30-day spend totals, and per-vendor spend via GET /v1/account/status (free).
+ * Returns live account balance, spend per day and per vendor (7 days at most) via GET /v1/account/status (free).
  */
 function getApiClayAccountStatus(tz, includeAnalytics, days, startDate) {
   var params = {};
